@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { assembleLadder, formatYmd, resolveConfig, shortTime, sortTabRows, __internal } from '../index.js'
+import { assembleLadder, formatYmd, parseTencentMinute, resolveConfig, shortTime, sortTabRows, __internal } from '../index.js'
 
 const settings = resolveConfig({ autoRefreshSec: 3 })
 
@@ -107,4 +107,37 @@ test('rows fall back to the industry when no reason source hits', () => {
   })
   assert.equal(rows[0].reason, '软件')
   assert.equal(rows[0].reasonSource, 'eastmoney-industry')
+})
+
+test('parseTencentMinute handles lots (main board) and derives the average', () => {
+  const quote = ['51', '海宁皮城', '002344', '3.70', '3.36']
+  const parsed = parseTencentMinute([
+    '0930 3.70 28584 10576080.00',
+    '0931 3.70 44153 16336610.00',
+  ], quote)
+  assert.equal(parsed.preClose, 3.36)
+  assert.equal(parsed.points.length, 2)
+  assert.equal(parsed.points[0][0], '09:30')
+  assert.ok(Math.abs(parsed.points[0][2] - 3.7) < 0.01)
+  assert.ok(Math.abs(parsed.points[1][2] - 3.7) < 0.01)
+})
+
+test('parseTencentMinute handles shares (STAR) without a 100x average error', () => {
+  const quote = ['51', '腾景科技', '688195', '102.34', '85.28']
+  const parsed = parseTencentMinute(['0930 86.70 28743 2492018.00'], quote)
+  assert.equal(parsed.points.length, 1)
+  assert.ok(Math.abs(parsed.points[0][2] - 86.7) < 0.05)
+})
+
+test('parseTencentMinute tolerates BSE rows without an amount field', () => {
+  const quote = ['51', '汉鑫科技', '920092', '24.59', '18.92']
+  const parsed = parseTencentMinute(['0930 19.27 28', '0931 20.22 1146'], quote)
+  assert.equal(parsed.points.length, 2)
+  assert.equal(parsed.points[0][2], 19.27)
+  assert.ok(Math.abs(parsed.points[1][2] - (19.27 * 28 + 20.22 * 1146) / (28 + 1146)) < 0.01)
+})
+
+test('parseTencentMinute drops after-hours rows', () => {
+  const parsed = parseTencentMinute(['1459 10.00 10 10000', '1500 10.10 10 10100', '1508 10.20 10 10200'], [])
+  assert.deepEqual(parsed.points.map((point) => point[0]), ['14:59', '15:00'])
 })

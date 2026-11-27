@@ -32,6 +32,11 @@ const HEADERS_THS = {
 }
 const HEADERS_XGB = { 'user-agent': UA, accept: '*/*' }
 const HEADERS_TX = { 'user-agent': UA, accept: '*/*' }
+const HEADERS_SINA = { 'user-agent': UA, referer: 'https://finance.sina.com.cn/', accept: '*/*' }
+const TENCENT_MINUTE = 'https://ifzq.gtimg.cn/appstock/app/minute/query'
+const TENCENT_KLINE = 'https://ifzq.gtimg.cn/appstock/app/fqkline/get'
+const TENCENT_KLINE_FALLBACK = 'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get'
+const SINA_MINUTE = 'https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData'
 
 /** Ladder levels; `b7` aggregates six boards and above. */
 const LEVELS = [
@@ -65,9 +70,14 @@ const calendarCache = { at: 0, dates: [] }
 const reasonCache = { at: 0, key: '', map: new Map() }
 const ladderCache = { at: 0, data: undefined }
 const timelineCache = new Map()
+const timelineInflight = new Map()
+let timelineActive = 0
+const timelineWaiters = []
 let ladderInflight
 /** Eastmoney's trends endpoint is skipped for a while after a socket reset. */
 let emTimelineBlockedUntil = 0
+/** Tencent's WAF answers 501 for a while after too many requests; back off. */
+let tencentBlockedUntil = 0
 
 /**
  * Register the plugin routes.
@@ -472,13 +482,20 @@ async function tradingCalendar(settings) {
 }
 
 async function tencentCalendar(settings) {
-  const url = 'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=sh000001,day,,,12,qfq'
-  const json = await getJson(url, HEADERS_TX, settings.httpTimeoutMs)
-  const rows = json?.data?.sh000001?.day
-  if (!Array.isArray(rows)) return []
-  return rows
-    .map((row) => String(row?.[0] ?? '').replaceAll('-', ''))
-    .filter((date) => /^\d{8}$/.test(date))
+  for (const base of [TENCENT_KLINE, TENCENT_KLINE_FALLBACK]) {
+    try {
+      const json = await getJson(`${base}?param=sh000001,day,,,12,qfq`, HEADERS_TX, settings.httpTimeoutMs)
+      const rows = json?.data?.sh000001?.day
+      if (Array.isArray(rows) && rows.length > 0) {
+        return rows
+          .map((row) => String(row?.[0] ?? '').replaceAll('-', ''))
+          .filter((date) => /^\d{8}$/.test(date))
+      }
+    } catch {
+      // Try the other Tencent host, then the Eastmoney calendar.
+    }
+  }
+  return []
 }
 
 async function eastmoneyCalendar(settings) {
@@ -547,18 +564,38 @@ async function fetchQuotes(settings, secids) {
   return map
 }
 
-/** One stock's intraday minute line: Eastmoney first, Tencent as fallback. */
+/**
+ * One stock's intraday minute line.
+ *
+ * Tencent's JSON feed is primary (fast, carries the previous close and the
+ * average); Sina's minute kline and Eastmoney's trends2 are fallbacks. A source
+ * that starts refusing requests (Tencent WAF 501, Eastmoney socket reset) is
+ * skipped for a cool-down window so a broken source cannot stall every hover.
+ */
 async function fetchTimeline(settings, secid, code) {
+  if (tencentBlockedUntil < Date.now()) {
+    try {
+      const data = await fetchTencentTimeline(settings, code)
+      if (data !== undefined) return data
+    } catch {
+      tencentBlockedUntil = Date.now() + 60 * 1000
+    }
+  }
+  try {
+    const data = await fetchSinaTimeline(settings, code)
+    if (data !== undefined) return data
+  } catch {
+    // Fall through to Eastmoney.
+  }
   if (emTimelineBlockedUntil < Date.now()) {
     try {
       const data = await fetchEmTimeline(settings, secid)
       if (data !== undefined) return data
     } catch {
-      // The Eastmoney trends endpoint occasionally resets connections; fall through.
       emTimelineBlockedUntil = Date.now() + 5 * 60 * 1000
     }
   }
-  return fetchTencentTimeline(settings, code)
+  return undefined
 }
 
 /** Eastmoney trends2: close + average + volume per minute. */
@@ -576,70 +613,155 @@ async function fetchEmTimeline(settings, secid) {
   return { code: data.code, name: data.name, preClose: data.preClose, points, source: 'eastmoney' }
 }
 
-/** Tencent minute query: price/volume/amount, average derived from the cumulative amount. */
-async function fetchTencentTimeline(settings, code) {
-  const symbol = tencentSymbol(code)
-  if (symbol === undefined) return undefined
-  const url = `https://web.ifzq.gtimg.cn/appstock/app/minute/query?code=${symbol}`
-  const json = await getJson(url, HEADERS_TX, settings.httpTimeoutMs)
-  const node = json?.data?.[symbol]
-  const rows = node?.data?.data
+/**
+ * Parse Tencent minute rows into `[hh:mm, price, avg, volume]`.
+ * Exported for tests: the volume unit differs by board (lots vs shares), and
+ * BSE rows omit the amount entirely.
+ */
+export function parseTencentMinute(rows, quote = []) {
   if (!Array.isArray(rows) || rows.length === 0) return undefined
-  const quote = Array.isArray(node?.qt?.[symbol]) ? node.qt[symbol] : []
-  const preClose = Number(quote[4])
-  const points = []
-  let volumeSum = 0
-  let amountSum = 0
+  const parsed = []
   for (const line of rows) {
     const parts = String(line).split(' ')
     const hhmm = String(parts[0] ?? '')
     const price = Number(parts[1])
     const volume = Number(parts[2])
     const amount = Number(parts[3])
-    if (!Number.isFinite(price) || hhmm.length < 4) continue
-    volumeSum += Number.isFinite(volume) ? volume : 0
-    amountSum += Number.isFinite(amount) ? amount : 0
-    const avg = volumeSum > 0 ? amountSum / (volumeSum * 100) : price
-    points.push([`${hhmm.slice(0, 2)}:${hhmm.slice(2, 4)}`, price, round(avg, 3), volume])
+    // Skip after-hours rows (STAR/ChiNext trade until 15:30) so the chart keeps 09:30–15:00.
+    if (!Number.isFinite(price) || hhmm.length < 4 || hhmm > '1500') continue
+    parsed.push({ hhmm, price, volume: Number.isFinite(volume) ? volume : 0, amount: Number.isFinite(amount) ? amount : 0 })
   }
-  if (points.length === 0) return undefined
+  if (parsed.length === 0) return undefined
+
+  // Board-dependent volume unit: infer it from one row whose amount is present.
+  let unitFactor = 1
+  for (const row of parsed) {
+    if (row.amount > 0 && row.volume > 0 && row.price > 0) {
+      unitFactor = row.amount / (row.volume * row.price) > 10 ? 100 : 1
+      break
+    }
+  }
+
+  const points = []
+  let volumeSum = 0
+  let amountSum = 0
+  for (const row of parsed) {
+    const amount = row.amount > 0 ? row.amount : row.price * row.volume * unitFactor
+    volumeSum += row.volume
+    amountSum += amount
+    const avg = volumeSum > 0 ? amountSum / (volumeSum * unitFactor) : row.price
+    points.push([`${row.hhmm.slice(0, 2)}:${row.hhmm.slice(2, 4)}`, row.price, round(avg, 3), row.volume])
+  }
+  const preClose = Number(quote[4])
+  return { preClose: Number.isFinite(preClose) ? preClose : undefined, points }
+}
+
+/** Tencent minute query: price/volume/amount, average derived from the cumulative amount. */
+async function fetchTencentTimeline(settings, code) {
+  const symbol = marketSymbol(code)
+  if (symbol === undefined) return undefined
+  const url = `${TENCENT_MINUTE}?code=${symbol}`
+  const json = await getJson(url, HEADERS_TX, Math.min(settings.httpTimeoutMs, 6000))
+  const node = json?.data?.[symbol]
+  const quote = Array.isArray(node?.qt?.[symbol]) ? node.qt[symbol] : []
+  const parsed = parseTencentMinute(node?.data?.data, quote)
+  if (parsed === undefined) return undefined
   return {
     code,
     name: typeof quote[1] === 'string' ? quote[1] : undefined,
-    preClose: Number.isFinite(preClose) ? preClose : undefined,
-    points,
+    preClose: parsed.preClose,
+    points: parsed.points,
     source: 'tencent',
   }
 }
 
-/** Eastmoney secid market prefix → Tencent symbol. */
-function tencentSymbol(code) {
+/** Sina minute kline: last 241 minutes; keep only the latest session. */
+async function fetchSinaTimeline(settings, code) {
+  const symbol = marketSymbol(code)
+  if (symbol === undefined) return undefined
+  const url = `${SINA_MINUTE}?symbol=${symbol}&scale=1&ma=no&datalen=241`
+  const json = await getJson(url, HEADERS_SINA, Math.min(settings.httpTimeoutMs, 6000))
+  if (!Array.isArray(json) || json.length === 0) return undefined
+  const lastDay = String(json[json.length - 1]?.day ?? '').slice(0, 10)
+  if (lastDay === '') return undefined
+  const points = []
+  let volumeSum = 0
+  let amountSum = 0
+  for (const row of json) {
+    const day = String(row?.day ?? '')
+    if (!day.startsWith(lastDay)) continue
+    const hhmm = day.slice(11, 16).replace(':', '')
+    const close = Number(row.close)
+    const volume = Number(row.volume)
+    const amount = Number(row.amount)
+    if (!Number.isFinite(close) || hhmm.length < 4) continue
+    volumeSum += Number.isFinite(volume) ? volume : 0
+    amountSum += Number.isFinite(amount) ? amount : 0
+    const avg = volumeSum > 0 ? amountSum / volumeSum : close
+    points.push([`${hhmm.slice(0, 2)}:${hhmm.slice(2, 4)}`, close, round(avg, 3), volume])
+  }
+  if (points.length === 0) return undefined
+  return { code, preClose: undefined, points, source: 'sina' }
+}
+
+/** Eastmoney secid market prefix → quote symbol used by Tencent and Sina. */
+function marketSymbol(code) {
   if (!/^\d{6}$/.test(code)) return undefined
   if (/^(4|8|920)/.test(code)) return `bj${code}`
   if (code.startsWith('6')) return `sh${code}`
   return `sz${code}`
 }
 
-/** Cached timeline load. */
+/** Run one upstream timeline request, keeping at most four in flight. */
+async function withTimelineSlot(task) {
+  while (timelineActive >= 4) {
+    await new Promise((resolve) => timelineWaiters.push(resolve))
+  }
+  timelineActive += 1
+  try {
+    return await task()
+  } finally {
+    timelineActive -= 1
+    const next = timelineWaiters.shift()
+    if (next !== undefined) next()
+  }
+}
+
+/** Cached, single-flight timeline load. */
 async function timelineOf(settings, body) {
   const code = typeof body?.code === 'string' ? body.code : ''
   const secid = typeof body?.secid === 'string' ? body.secid : ''
   if (!/^\d{6}$/.test(code) || !/^[01]\.\d{6}$/.test(secid) || secid.slice(2) !== code) {
     return { ok: false, error: 'invalid-request' }
   }
-  const now = Date.now()
+  const force = body?.force === true
   const cached = timelineCache.get(secid)
-  if (cached !== undefined && body.force !== true && now - cached.at < settings.timelineCacheMs) {
+  if (!force && cached !== undefined && Date.now() - cached.at < settings.timelineCacheMs) {
     return cached.data
   }
+  const pending = timelineInflight.get(secid)
+  if (pending !== undefined) return pending
+
+  const task = withTimelineSlot(async () => {
+    const fresh = timelineCache.get(secid)
+    if (!force && fresh !== undefined && Date.now() - fresh.at < settings.timelineCacheMs) {
+      return fresh.data
+    }
+    try {
+      const data = await fetchTimeline(settings, secid, code)
+      if (data === undefined) return { ok: false, error: 'no-data' }
+      const payload = { ok: true, ...data }
+      timelineCache.set(secid, { at: Date.now(), data: payload })
+      return payload
+    } catch (error) {
+      return { ok: false, error: 'upstream', detail: describe(error) }
+    }
+  })
+  timelineInflight.set(secid, task)
   try {
-    const data = await fetchTimeline(settings, secid, code)
-    if (data === undefined) return { ok: false, error: 'no-data' }
-    const payload = { ok: true, ...data, date: data.date }
-    timelineCache.set(secid, { at: Date.now(), data: payload })
-    return payload
-  } catch (error) {
-    return { ok: false, error: 'upstream', detail: describe(error) }
+    return await task
+  } finally {
+    timelineInflight.delete(secid)
   }
 }
 

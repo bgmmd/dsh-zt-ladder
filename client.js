@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({
     const PANEL_HEIGHT = 660
     const FLOAT_WIDTH = 300
     const FLOAT_HEIGHT = 232
-    const HOVER_DELAY_MS = 120
+    const HOVER_DELAY_MS = 160
 
     const zh = {
       'trigger': '连板天梯',
@@ -74,6 +74,7 @@ window.__ModuleLoader__.load({
       'float.error': '分时获取失败',
       'float.avg': '均价',
       'float.preClose': '昨收',
+      'float.stale': '数据稍旧',
       'float.seal': '首封',
       'float.fund': '封单',
       'float.today': '今日',
@@ -139,6 +140,7 @@ window.__ModuleLoader__.load({
       'float.error': 'Intraday data unavailable',
       'float.avg': 'avg',
       'float.preClose': 'prev',
+      'float.stale': 'stale',
       'float.seal': 'seal',
       'float.fund': 'queue',
       'float.today': 'today',
@@ -250,13 +252,26 @@ window.__ModuleLoader__.load({
       return inflight
     }
 
-    async function loadTimeline(row) {
+    const timelineClientCache = new Map()
+    async function requestTimeline(row) {
       try {
         const response = await post('timeline', { code: row.code, secid: row.secid })
         return response?.ok === true ? response : undefined
       } catch {
         return undefined
       }
+    }
+    /** Client cache plus one quick retry for transient upstream failures. */
+    async function loadTimeline(row) {
+      const cached = timelineClientCache.get(row.secid)
+      if (cached !== undefined && Date.now() - cached.at < 10000) return cached.data
+      let result = await requestTimeline(row)
+      if (result === undefined) {
+        await new Promise((resolve) => setTimeout(resolve, 450))
+        result = await requestTimeline(row)
+      }
+      if (result !== undefined) timelineClientCache.set(row.secid, { at: Date.now(), data: result })
+      return result
     }
 
     // -----------------------------------------------------------------------
@@ -691,16 +706,25 @@ window.__ModuleLoader__.load({
     // -----------------------------------------------------------------------
 
     function TimelineFloat({ t, row, rect, onLeave }) {
-      const [state, setState] = React.useState({ loading: true, data: undefined })
+      const [state, setState] = React.useState({ loading: true, data: undefined, stale: false })
+      const lastRef = React.useRef(undefined)
       const refreshSec = 15
 
       React.useEffect(() => {
         let cancelled = false
+        let last = lastRef.current !== undefined && lastRef.current.code === row.code ? lastRef.current : undefined
+        if (last === undefined) setState({ loading: true, data: undefined, stale: false })
         const load = async () => {
           const result = await loadTimeline(row)
           if (cancelled) return
-          if (result === undefined) setState({ loading: false, data: undefined })
-          else setState({ loading: false, data: result })
+          if (result !== undefined) {
+            lastRef.current = result
+            setState({ loading: false, data: result, stale: false })
+          } else if (last !== undefined) {
+            setState({ loading: false, data: last, stale: true })
+          } else {
+            setState({ loading: false, data: undefined, stale: false })
+          }
         }
         void load()
         const timer = setInterval(() => {
@@ -748,20 +772,23 @@ window.__ModuleLoader__.load({
           ? h('div', { className: 'dsh-zt-float__placeholder' }, tx(t, 'float.loading'))
           : state.data === undefined
             ? h('div', { className: 'dsh-zt-float__placeholder' }, tx(t, 'float.error'))
-            : h('div', { dangerouslySetInnerHTML: { __html: chartSvg(state.data) } })),
+            : h('div', { dangerouslySetInnerHTML: { __html: chartSvg(state.data, row) } })),
       h('div', { className: 'dsh-zt-float__legend' },
         h('span', null, h('i', { className: 'lg-price' }), tx(t, 'chart.intraday')),
         h('span', null, h('i', { className: 'lg-avg' }), tx(t, 'float.avg')),
         h('span', null, h('i', { className: 'lg-prev' }), tx(t, 'float.preClose'))),
       h('div', { className: 'dsh-zt-float__meta' },
-        h('span', null, meta),
+        h('span', null, meta, state.stale ? h('span', { className: 'dsh-zt-float__stale' }, ` · ${tx(t, 'float.stale')}`) : null),
         h('span', { className: 'dsh-zt-float__live' }, h('i'), tx(t, 'float.live'))))
     }
 
     /** Minute line + average + previous close, drawn as plain SVG. */
-    function chartSvg(timeline) {
+    function chartSvg(timeline, row) {
       const points = timeline?.points ?? []
-      const preClose = Number(timeline?.preClose) || 0
+      const derivedPreClose = row !== undefined && typeof row.price === 'number' && typeof row.pct === 'number' && row.pct > -99
+        ? row.price / (1 + row.pct / 100)
+        : 0
+      const preClose = Number(timeline?.preClose) || derivedPreClose
       const width = 288
       const height = 128
       const padTop = 8
@@ -788,7 +815,9 @@ window.__ModuleLoader__.load({
       const pricePath = pathOf(closes)
       const avgPath = pathOf(avgs)
       const last = closes[closes.length - 1]
-      const up = last >= preClose
+      const up = preClose > 0
+        ? last >= preClose
+        : (typeof row?.pct === 'number' ? row.pct >= 0 : true)
       const color = up ? 'var(--dsh-zt-up)' : 'var(--dsh-zt-down)'
       const areaPath = `${pricePath} L${x(closes.length - 1).toFixed(1)},${(padTop + priceHeight).toFixed(1)} L${x(0).toFixed(1)},${(padTop + priceHeight).toFixed(1)} Z`
       const maxVolume = Math.max(...points.map((point) => Number(point[3]) || 0), 1)
@@ -1044,6 +1073,7 @@ window.__ModuleLoader__.load({
   border-top: 1px solid var(--dsw-alias-border-l1, #e4e6eb); background: var(--dsw-alias-bg-layer-2, #eef0f4);
   color: var(--dsw-alias-label-secondary, #6b7280);
 }
+.dsh-zt-float__stale { color: var(--dsw-alias-state-warn-primary, #d97706); }
 .dsh-zt-float__live { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; font-size: 9.5px; color: var(--dsw-alias-state-success-primary, #0d9f74); }
 .dsh-zt-float__live i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; animation: dsh-zt-pulse 1.6s ease-in-out infinite; }
 @keyframes dsh-zt-pulse { 0%,100% { opacity: 1; } 50% { opacity: .25; } }
