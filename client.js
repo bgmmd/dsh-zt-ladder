@@ -21,7 +21,7 @@ window.__ModuleLoader__.load({
     const PANEL_WIDTH = 1000
     const PANEL_HEIGHT = 660
     const FLOAT_WIDTH = 300
-    const FLOAT_HEIGHT = 232
+    const FLOAT_HEIGHT = 256
     const HOVER_DELAY_MS = 160
 
     const zh = {
@@ -88,6 +88,12 @@ window.__ModuleLoader__.load({
       'code.yesterday': '昨日{n}板',
       'reason.none': '—',
       'chart.intraday': '分时',
+      'chart.volume': '成交量',
+      'readout.time': '时间',
+      'readout.price': '价格',
+      'readout.avg': '均价',
+      'readout.volume': '成交量',
+      'unit.lots': '手',
     }
 
     const en = {
@@ -154,6 +160,12 @@ window.__ModuleLoader__.load({
       'code.yesterday': '{n} yesterday',
       'reason.none': '—',
       'chart.intraday': 'intraday',
+      'chart.volume': 'volume',
+      'readout.time': 'Time',
+      'readout.price': 'Price',
+      'readout.avg': 'Avg',
+      'readout.volume': 'Volume',
+      'unit.lots': 'lots',
     }
 
     /** Flat lookup plus `{token}` interpolation (DSH locale has no params). */
@@ -705,9 +717,18 @@ window.__ModuleLoader__.load({
     // Intraday float
     // -----------------------------------------------------------------------
 
+    function formatLots(value) {
+      const number = Number(value)
+      if (!Number.isFinite(number)) return '—'
+      if (number >= 1000) return Math.round(number).toLocaleString()
+      return number >= 10 ? String(Math.round(number)) : number.toFixed(1)
+    }
+
     function TimelineFloat({ t, row, rect, onLeave }) {
       const [state, setState] = React.useState({ loading: true, data: undefined, stale: false })
+      const [hoverIndex, setHoverIndex] = React.useState(undefined)
       const lastRef = React.useRef(undefined)
+      const chartRef = React.useRef(null)
       const refreshSec = 15
 
       React.useEffect(() => {
@@ -738,13 +759,43 @@ window.__ModuleLoader__.load({
 
       const position = React.useMemo(() => {
         let left = rect.right + 14
+        if (left + FLOAT_WIDTH > window.innerWidth - 12) {
+          // No room to the right: keep the card inside the panel's right edge
+          // instead of jumping across the row into the sidebar.
+          left = rect.right - FLOAT_WIDTH - 14
+          if (left < 12) left = Math.max(12, window.innerWidth - FLOAT_WIDTH - 12)
+        }
         let top = rect.top - 6
-        if (left + FLOAT_WIDTH > window.innerWidth - 12) left = rect.left - FLOAT_WIDTH - 14
-        if (left < 12) left = 12
         if (top + FLOAT_HEIGHT > window.innerHeight - 12) top = window.innerHeight - FLOAT_HEIGHT - 12
         if (top < 12) top = 12
         return { left, top }
       }, [rect])
+
+      const points = state.data?.points ?? []
+      const boundedHover = hoverIndex !== undefined && hoverIndex >= 0 && hoverIndex < points.length ? hoverIndex : undefined
+      const shownIndex = boundedHover !== undefined ? boundedHover : points.length - 1
+      const shown = shownIndex >= 0 ? points[shownIndex] : undefined
+      const preClose = Number(state.data?.preClose) || (
+        row.price !== undefined && typeof row.pct === 'number' && row.pct > -99
+          ? row.price / (1 + row.pct / 100)
+          : undefined
+      )
+      const priceTone = shown !== undefined && Number.isFinite(preClose)
+        ? (Number(shown[1]) >= preClose ? 'up' : 'down')
+        : 'flat'
+
+      const onChartMove = (event) => {
+        const box = chartRef.current
+        if (box === null || points.length === 0) return
+        const bounds = box.getBoundingClientRect()
+        const inner = bounds.width - 12
+        if (inner <= 0) return
+        const ratio = Math.max(0, Math.min(1, (event.clientX - bounds.left - 6) / inner))
+        const slot = Math.round((((ratio * 288) - 6) / 276) * 240)
+        const next = Math.max(0, Math.min(points.length - 1, slot))
+        setHoverIndex((previous) => (previous === next ? previous : next))
+      }
+      const onChartLeave = () => setHoverIndex(undefined)
 
       const chip = row.state === 'promoted'
         ? tx(t, 'status.promoted')
@@ -753,6 +804,10 @@ window.__ModuleLoader__.load({
       const meta = isPromoted(row)
         ? `${tx(t, 'float.seal')} ${row.fbt ?? '—'} · ${tx(t, 'float.fund')} ${money(row.fund)}`
         : `${tx(t, 'float.yesterday', { n: row.prevLbc ?? 0 })} · ${tx(t, 'float.today')} ${pctText(row.pct)}`
+
+      const ro = (label, value, className) => h('span', { className: 'dsh-zt-float__ro' },
+        h('span', { className: 'dsh-zt-float__ro-label' }, label),
+        h('b', { className: `num${className !== undefined ? ` ${className}` : ''}` }, value))
 
       return h('div', {
         className: 'dsh-zt-float',
@@ -767,23 +822,34 @@ window.__ModuleLoader__.load({
         h('span', { className: `dsh-zt-float__price is-${pctClass(row.pct)}` },
           h('b', { className: 'num' }, row.price === undefined ? '—' : row.price.toFixed(2)),
           h('span', { className: 'num' }, pctText(row.pct)))),
-      h('div', { className: 'dsh-zt-float__chart' },
-        state.loading
-          ? h('div', { className: 'dsh-zt-float__placeholder' }, tx(t, 'float.loading'))
-          : state.data === undefined
-            ? h('div', { className: 'dsh-zt-float__placeholder' }, tx(t, 'float.error'))
-            : h('div', { dangerouslySetInnerHTML: { __html: chartSvg(state.data, row) } })),
+      h('div', { className: `dsh-zt-float__readout${boundedHover !== undefined ? ' is-hover' : ''}` },
+        ro(tx(t, 'readout.time'), shown?.[0] ?? '—'),
+        ro(tx(t, 'readout.price'), shown === undefined ? '—' : Number(shown[1]).toFixed(2), priceTone === 'up' ? 'is-up' : priceTone === 'down' ? 'is-down' : undefined),
+        ro(tx(t, 'readout.avg'), shown === undefined ? '—' : Number(shown[2]).toFixed(2)),
+        ro(tx(t, 'readout.volume'), shown === undefined ? '—' : `${formatLots(shown[3])} ${tx(t, 'unit.lots')}`)),
+      h('div', {
+        className: 'dsh-zt-float__chart',
+        ref: chartRef,
+        onMouseMove: onChartMove,
+        onMouseLeave: onChartLeave,
+      },
+      state.loading
+        ? h('div', { className: 'dsh-zt-float__placeholder' }, tx(t, 'float.loading'))
+        : state.data === undefined
+          ? h('div', { className: 'dsh-zt-float__placeholder' }, tx(t, 'float.error'))
+          : h('div', { dangerouslySetInnerHTML: { __html: chartSvg(state.data, row, boundedHover) } })),
       h('div', { className: 'dsh-zt-float__legend' },
         h('span', null, h('i', { className: 'lg-price' }), tx(t, 'chart.intraday')),
         h('span', null, h('i', { className: 'lg-avg' }), tx(t, 'float.avg')),
-        h('span', null, h('i', { className: 'lg-prev' }), tx(t, 'float.preClose'))),
+        h('span', null, h('i', { className: 'lg-prev' }), tx(t, 'float.preClose')),
+        h('span', null, h('i', { className: 'lg-vol' }), tx(t, 'chart.volume'))),
       h('div', { className: 'dsh-zt-float__meta' },
         h('span', null, meta, state.stale ? h('span', { className: 'dsh-zt-float__stale' }, ` · ${tx(t, 'float.stale')}`) : null),
         h('span', { className: 'dsh-zt-float__live' }, h('i'), tx(t, 'float.live'))))
     }
 
     /** Minute line + average + previous close, drawn as plain SVG. */
-    function chartSvg(timeline, row) {
+    function chartSvg(timeline, row, hoverIndex) {
       const points = timeline?.points ?? []
       const derivedPreClose = row !== undefined && typeof row.price === 'number' && typeof row.pct === 'number' && row.pct > -99
         ? row.price / (1 + row.pct / 100)
@@ -821,13 +887,33 @@ window.__ModuleLoader__.load({
       const color = up ? 'var(--dsh-zt-up)' : 'var(--dsh-zt-down)'
       const areaPath = `${pricePath} L${x(closes.length - 1).toFixed(1)},${(padTop + priceHeight).toFixed(1)} L${x(0).toFixed(1)},${(padTop + priceHeight).toFixed(1)} Z`
       const maxVolume = Math.max(...points.map((point) => Number(point[3]) || 0), 1)
+      const boundedHover = typeof hoverIndex === 'number' && hoverIndex >= 0 && hoverIndex < points.length
+        ? hoverIndex
+        : -1
       const bars = points.map((point, index) => {
         const volume = Number(point[3]) || 0
         const barHeight = Math.max(1, (volume / maxVolume) * volHeight)
         const previous = index === 0 ? preClose : Number(points[index - 1][1])
         const fill = Number(point[1]) >= previous ? 'var(--dsh-zt-up)' : 'var(--dsh-zt-down)'
-        return `<rect x="${(x(index) - 0.9).toFixed(1)}" y="${(volTop + volHeight - barHeight).toFixed(1)}" width="1.8" height="${barHeight.toFixed(1)}" rx="0.6" fill="${fill}" opacity=".28"/>`
+        const opacity = index === boundedHover ? '.9' : '.55'
+        return `<rect x="${(x(index) - 0.9).toFixed(1)}" y="${(volTop + volHeight - barHeight).toFixed(1)}" width="1.8" height="${barHeight.toFixed(1)}" rx="0.6" fill="${fill}" opacity="${opacity}"/>`
       }).join('')
+      const crosshair = boundedHover < 0 ? '' : (() => {
+        const point = points[boundedHover]
+        const cx = x(boundedHover).toFixed(1)
+        const price = Number(point[1])
+        const avg = Number(point[2])
+        const tone = Number.isFinite(preClose) && preClose > 0
+          ? (price >= preClose ? 'var(--dsh-zt-up)' : 'var(--dsh-zt-down)')
+          : color
+        const dotPrice = Number.isFinite(price)
+          ? `<circle cx="${cx}" cy="${y(price).toFixed(1)}" r="2.6" fill="${tone}" stroke="var(--dsw-alias-bg-layer-1)" stroke-width="1"/>`
+          : ''
+        const dotAvg = Number.isFinite(avg)
+          ? `<circle cx="${cx}" cy="${y(avg).toFixed(1)}" r="2" fill="var(--dsh-zt-warn)" stroke="var(--dsw-alias-bg-layer-1)" stroke-width=".8"/>`
+          : ''
+        return `<line x1="${cx}" y1="${padTop}" x2="${cx}" y2="${(volTop + volHeight).toFixed(1)}" stroke="var(--dsw-alias-label-secondary)" stroke-width="0.8" stroke-dasharray="2 2" opacity=".6"/>${dotPrice}${dotAvg}`
+      })()
       const grid = [0.25, 0.5, 0.75].map((ratio) => {
         const gy = (padTop + ratio * priceHeight).toFixed(1)
         return `<line x1="6" y1="${gy}" x2="${width - 6}" y2="${gy}" stroke="var(--dsw-alias-border-l1)" stroke-width="1"/>`
@@ -841,6 +927,7 @@ window.__ModuleLoader__.load({
         <path d="${pricePath}" fill="none" stroke="${color}" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
         <circle cx="${x(closes.length - 1).toFixed(1)}" cy="${y(last).toFixed(1)}" r="2.2" fill="${color}"/>
         ${bars}
+        ${crosshair}
         ${label(max.toFixed(2), 7, 14)}
         ${label(min.toFixed(2), 7, padTop + priceHeight - 2)}
         ${label('09:30', 6, height - 4)}
@@ -1060,7 +1147,18 @@ window.__ModuleLoader__.load({
 .dsh-zt-float__price span { display: block; font-size: 10.5px; font-weight: 600; }
 .dsh-zt-float__price.is-up b, .dsh-zt-float__price.is-up span { color: var(--dsw-alias-state-error-primary, #e5484d); }
 .dsh-zt-float__price.is-down b, .dsh-zt-float__price.is-down span { color: var(--dsw-alias-state-success-primary, #0d9f74); }
-.dsh-zt-float__chart { padding: 2px 6px 0; min-height: 128px; }
+.dsh-zt-float__readout {
+  display: flex; align-items: baseline; gap: 10px; padding: 3px 12px 1px;
+  font-size: 9.5px; color: var(--dsw-alias-label-secondary, #6b7280);
+  white-space: nowrap; overflow: hidden;
+}
+.dsh-zt-float__readout.is-hover { color: var(--dsw-alias-label-primary, #1d2129); }
+.dsh-zt-float__ro { display: inline-flex; align-items: baseline; gap: 3px; min-width: 0; }
+.dsh-zt-float__ro-label { color: var(--dsw-alias-label-secondary, #6b7280); }
+.dsh-zt-float__ro b { font-size: 10.5px; font-weight: 600; color: var(--dsw-alias-label-primary, #1d2129); }
+.dsh-zt-float__ro b.is-up { color: var(--dsw-alias-state-error-primary, #e5484d); }
+.dsh-zt-float__ro b.is-down { color: var(--dsw-alias-state-success-primary, #0d9f74); }
+.dsh-zt-float__chart { position: relative; padding: 2px 6px 0; min-height: 128px; cursor: crosshair; }
 .dsh-zt-float__chart svg { display: block; width: 100%; height: auto; }
 .dsh-zt-float__placeholder { display: grid; place-items: center; height: 120px; color: var(--dsw-alias-label-secondary, #6b7280); font-size: 11px; }
 .dsh-zt-float__legend { display: flex; align-items: center; gap: 12px; padding: 3px 12px 7px; font-size: 9.5px; color: var(--dsw-alias-label-secondary, #6b7280); }
@@ -1068,6 +1166,7 @@ window.__ModuleLoader__.load({
 .dsh-zt-float__legend .lg-price { background: var(--dsw-alias-state-error-primary, #e5484d); }
 .dsh-zt-float__legend .lg-avg { background: var(--dsw-alias-state-warn-primary, #d97706); }
 .dsh-zt-float__legend .lg-prev { background: var(--dsw-alias-label-secondary, #6b7280); opacity: .6; }
+.dsh-zt-float__legend .lg-vol { width: 6px; height: 6px; border-radius: 1px; background: var(--dsw-alias-label-secondary, #6b7280); opacity: .55; }
 .dsh-zt-float__meta {
   display: flex; align-items: center; gap: 6px; padding: 7px 11px; font-size: 10px; white-space: nowrap;
   border-top: 1px solid var(--dsw-alias-border-l1, #e4e6eb); background: var(--dsw-alias-bg-layer-2, #eef0f4);

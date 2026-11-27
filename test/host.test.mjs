@@ -118,8 +118,22 @@ test('parseTencentMinute handles lots (main board) and derives the average', () 
   assert.equal(parsed.preClose, 3.36)
   assert.equal(parsed.points.length, 2)
   assert.equal(parsed.points[0][0], '09:30')
+  // Tencent reports cumulative volume: each point carries that minute's delta.
+  assert.deepEqual(parsed.points.map((point) => point[3]), [28584, 15569])
   assert.ok(Math.abs(parsed.points[0][2] - 3.7) < 0.01)
   assert.ok(Math.abs(parsed.points[1][2] - 3.7) < 0.01)
+})
+
+test('parseTencentMinute turns cumulative volume into per-minute volume', () => {
+  const quote = ['51', 'Demo', '000001', '10.50', '10.00']
+  const parsed = parseTencentMinute([
+    '0930 10.00 100 100000',
+    '0931 11.00 300 320000',
+    '0932 10.50 350 373000',
+  ], quote)
+  assert.deepEqual(parsed.points.map((point) => point[3]), [100, 200, 50])
+  assert.ok(Math.abs(parsed.points[1][2] - 320000 / 30000) < 0.01)
+  assert.ok(Math.abs(parsed.points[2][2] - 373000 / 35000) < 0.01)
 })
 
 test('parseTencentMinute handles shares (STAR) without a 100x average error', () => {
@@ -127,6 +141,8 @@ test('parseTencentMinute handles shares (STAR) without a 100x average error', ()
   const parsed = parseTencentMinute(['0930 86.70 28743 2492018.00'], quote)
   assert.equal(parsed.points.length, 1)
   assert.ok(Math.abs(parsed.points[0][2] - 86.7) < 0.05)
+  // Shares are normalised to lots for the chart and the hover readout.
+  assert.ok(Math.abs(parsed.points[0][3] - 287.43) < 0.01)
 })
 
 test('parseTencentMinute tolerates BSE rows without an amount field', () => {

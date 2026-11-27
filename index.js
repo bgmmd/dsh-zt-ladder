@@ -598,7 +598,7 @@ async function fetchTimeline(settings, secid, code) {
   return undefined
 }
 
-/** Eastmoney trends2: close + average + volume per minute. */
+/** Eastmoney trends2: close + average + volume per minute; volume normalised to lots. */
 async function fetchEmTimeline(settings, secid) {
   const url = `https://push2his.eastmoney.com/api/qt/stock/trends2/get?secid=${secid}&fields1=f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13&fields2=f51,f52,f53,f54,f55,f56,f57,f58&iscr=0&ndays=1&ut=${EM_UT}`
   const json = await getJson(url, HEADERS_EM, Math.min(settings.httpTimeoutMs, 5000))
@@ -606,17 +606,39 @@ async function fetchEmTimeline(settings, secid) {
   if (data === null || data === undefined) return undefined
   const points = (data.trends ?? []).map((line) => {
     const parts = String(line).split(',')
-    const [time, , close, , , volume, , avg] = parts
+    const [time, , close, , , volumeRaw, amountRaw, avgRaw] = parts
     const hhmm = String(time ?? '').split(' ')[1] ?? ''
-    return [hhmm, Number(close), Number(avg), Number(volume)]
+    const price = Number(close)
+    const volume = Number(volumeRaw)
+    const amount = Number(amountRaw)
+    const avg = Number(avgRaw)
+    // Eastmoney reports volume in lots for A shares; the amount ratio also
+    // recognises a share unit on the rare rows that use it.
+    const ratio = amount > 0 && volume > 0 && price > 0 ? amount / (volume * price) : 0
+    const unitFactor = ratio > 0 && ratio < 3 ? 1 : 100
+    const lots = Number.isFinite(volume) ? (volume * unitFactor) / 100 : 0
+    const derived = amount > 0 && volume > 0 ? amount / (volume * unitFactor) : price
+    return [hhmm, price, round(Number.isFinite(avg) && avg > 0 ? avg : derived, 3), round(lots, 2)]
   })
   return { code: data.code, name: data.name, preClose: data.preClose, points, source: 'eastmoney' }
 }
 
 /**
+ * Volume unit of one board on Tencent's minute feed: STAR and BSE report
+ * shares, the rest report lots. Used only when no amount row is available.
+ */
+function tencentSharesUnit(code) {
+  return /^(688|689|4|8|920)/.test(String(code ?? ''))
+}
+
+/**
  * Parse Tencent minute rows into `[hh:mm, price, avg, volume]`.
- * Exported for tests: the volume unit differs by board (lots vs shares), and
- * BSE rows omit the amount entirely.
+ *
+ * Tencent reports the day's **cumulative** volume and amount on every minute
+ * row, so each output point carries that minute's delta as its volume (in
+ * lots) and the average is derived from the cumulative amount. Exported for
+ * tests: the volume unit differs by board (lots vs shares), and BSE rows omit
+ * the amount entirely.
  */
 export function parseTencentMinute(rows, quote = []) {
   if (!Array.isArray(rows) || rows.length === 0) return undefined
@@ -625,32 +647,46 @@ export function parseTencentMinute(rows, quote = []) {
     const parts = String(line).split(' ')
     const hhmm = String(parts[0] ?? '')
     const price = Number(parts[1])
-    const volume = Number(parts[2])
-    const amount = Number(parts[3])
+    const cumulative = Number(parts[2])
+    const cumulativeAmount = Number(parts[3])
     // Skip after-hours rows (STAR/ChiNext trade until 15:30) so the chart keeps 09:30–15:00.
     if (!Number.isFinite(price) || hhmm.length < 4 || hhmm > '1500') continue
-    parsed.push({ hhmm, price, volume: Number.isFinite(volume) ? volume : 0, amount: Number.isFinite(amount) ? amount : 0 })
+    if (!Number.isFinite(cumulative) || cumulative < 0) continue
+    parsed.push({
+      hhmm,
+      price,
+      cumulative,
+      amount: Number.isFinite(cumulativeAmount) ? cumulativeAmount : 0,
+    })
   }
   if (parsed.length === 0) return undefined
 
-  // Board-dependent volume unit: infer it from one row whose amount is present.
-  let unitFactor = 1
+  // Board-dependent volume unit, inferred from one row whose amount is present:
+  // lots produce amount / (volume * price) ≈ 100, shares produce ≈ 1.
+  let unitFactor = 0
   for (const row of parsed) {
-    if (row.amount > 0 && row.volume > 0 && row.price > 0) {
-      unitFactor = row.amount / (row.volume * row.price) > 10 ? 100 : 1
+    if (row.amount > 0 && row.cumulative > 0 && row.price > 0) {
+      unitFactor = row.amount / (row.cumulative * row.price) > 10 ? 100 : 1
       break
     }
   }
+  if (unitFactor === 0) unitFactor = tencentSharesUnit(quote[2]) ? 1 : 100
 
   const points = []
-  let volumeSum = 0
-  let amountSum = 0
+  let previousCumulative = 0
+  let cumulativeAmount = 0
   for (const row of parsed) {
-    const amount = row.amount > 0 ? row.amount : row.price * row.volume * unitFactor
-    volumeSum += row.volume
-    amountSum += amount
-    const avg = volumeSum > 0 ? amountSum / (volumeSum * unitFactor) : row.price
-    points.push([`${row.hhmm.slice(0, 2)}:${row.hhmm.slice(2, 4)}`, row.price, round(avg, 3), row.volume])
+    const delta = Math.max(0, row.cumulative - previousCumulative)
+    previousCumulative = Math.max(previousCumulative, row.cumulative)
+    if (row.amount > 0) cumulativeAmount = row.amount
+    else cumulativeAmount += row.price * delta * unitFactor
+    const avg = row.cumulative > 0 ? cumulativeAmount / (row.cumulative * unitFactor) : row.price
+    points.push([
+      `${row.hhmm.slice(0, 2)}:${row.hhmm.slice(2, 4)}`,
+      row.price,
+      round(avg, 3),
+      round((delta * unitFactor) / 100, 2),
+    ])
   }
   const preClose = Number(quote[4])
   return { preClose: Number.isFinite(preClose) ? preClose : undefined, points }
@@ -695,10 +731,16 @@ async function fetchSinaTimeline(settings, code) {
     const volume = Number(row.volume)
     const amount = Number(row.amount)
     if (!Number.isFinite(close) || hhmm.length < 4) continue
+    // Sina reports this minute's volume in shares; expose lots for the chart.
     volumeSum += Number.isFinite(volume) ? volume : 0
     amountSum += Number.isFinite(amount) ? amount : 0
     const avg = volumeSum > 0 ? amountSum / volumeSum : close
-    points.push([`${hhmm.slice(0, 2)}:${hhmm.slice(2, 4)}`, close, round(avg, 3), volume])
+    points.push([
+      `${hhmm.slice(0, 2)}:${hhmm.slice(2, 4)}`,
+      close,
+      round(avg, 3),
+      round((Number.isFinite(volume) ? volume : 0) / 100, 2),
+    ])
   }
   if (points.length === 0) return undefined
   return { code, preClose: undefined, points, source: 'sina' }
