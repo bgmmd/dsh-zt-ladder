@@ -1,0 +1,894 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>连板天梯 · 交互原型</title>
+<style>
+  :root {
+    --font: "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, -apple-system, sans-serif;
+    --radius: 10px;
+  }
+  :root[data-theme="light"] {
+    --bg: #f2f4f7; --panel: #ffffff; --layer1: #f5f6f8; --layer2: #eceef2;
+    --border: #e4e6eb; --border2: #d4d8df; --text: #1d2129; --text2: #6b7280; --text3: #98a0ab;
+    --brand: #4d6bfe; --up: #e5484d; --down: #0d9f74; --warn: #d97706;
+    --up-bg: rgba(229,72,77,.09); --warn-bg: rgba(217,119,6,.12); --brand-bg: rgba(77,107,254,.1);
+    --shadow: 0 24px 64px rgba(15,23,42,.18), 0 3px 10px rgba(15,23,42,.08);
+    --shadow-float: 0 16px 40px rgba(15,23,42,.2), 0 2px 6px rgba(15,23,42,.1);
+    --grid: rgba(29,33,41,.08);
+  }
+  :root[data-theme="dark"] {
+    --bg: #121316; --panel: #1b1c1f; --layer1: #222327; --layer2: #2a2c31;
+    --border: #2f3136; --border2: #3c3f45; --text: #e8eaed; --text2: #9aa1ab; --text3: #767d87;
+    --brand: #8291ff; --up: #f2555a; --down: #22b394; --warn: #e5a03c;
+    --up-bg: rgba(242,85,90,.12); --warn-bg: rgba(229,160,60,.14); --brand-bg: rgba(130,145,255,.12);
+    --shadow: 0 24px 64px rgba(0,0,0,.6), 0 3px 10px rgba(0,0,0,.4);
+    --shadow-float: 0 16px 40px rgba(0,0,0,.6), 0 2px 6px rgba(0,0,0,.45);
+    --grid: rgba(232,234,237,.09);
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; font-family: var(--font); background: var(--bg); color: var(--text);
+    -webkit-font-smoothing: antialiased; overflow: hidden;
+  }
+  .num { font-variant-numeric: tabular-nums; font-feature-settings: "tnum"; }
+
+  /* ---------------------------------------------------------------- app shell */
+  .app { display: flex; height: 100vh; }
+  .sidebar {
+    width: 248px; flex: none; display: flex; flex-direction: column;
+    background: var(--layer1); border-right: 1px solid var(--border); padding: 12px 10px;
+  }
+  .brand { display: flex; align-items: center; gap: 8px; padding: 4px 6px 14px; }
+  .brand__mark {
+    width: 22px; height: 22px; border-radius: 6px; background: var(--brand);
+    display: grid; place-items: center; color: #fff; font-size: 12px; font-weight: 700;
+  }
+  .brand__name { font-size: 12.5px; font-weight: 600; letter-spacing: .2px; }
+  .side-label { font-size: 10.5px; color: var(--text3); padding: 10px 8px 4px; letter-spacing: .4px; }
+  .side-item {
+    display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px;
+    border-radius: 7px; font-size: 12px; color: var(--text2); white-space: nowrap; overflow: hidden;
+  }
+  .side-item.is-active { background: var(--layer2); color: var(--text); }
+  .side-item__dot { width: 5px; height: 5px; border-radius: 50%; background: var(--text3); flex: none; }
+  .side-item.is-active .side-item__dot { background: var(--brand); }
+  .sidebar__foot { margin-top: auto; padding: 8px; font-size: 10.5px; color: var(--text3); }
+
+  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .topbar {
+    height: 50px; flex: none; display: flex; align-items: center; gap: 12px;
+    padding: 0 16px; border-bottom: 1px solid var(--border); background: var(--panel);
+  }
+  .topbar__title { font-size: 13px; font-weight: 600; }
+  .topbar__sub { font-size: 11px; color: var(--text3); padding-left: 2px; }
+  .topbar__spacer { flex: 1; }
+  .topbar__utilities { display: flex; align-items: center; gap: 4px; }
+
+  .icon-btn {
+    width: 28px; height: 28px; display: grid; place-items: center; border: 0;
+    border-radius: 8px; background: transparent; color: var(--text2); cursor: pointer;
+  }
+  .icon-btn:hover { background: var(--layer2); color: var(--text); }
+
+  /* the plugin trigger */
+  .zt-trigger {
+    display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 10px;
+    border: 1px solid var(--border2); border-radius: 9px; background: transparent;
+    color: var(--text); font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap;
+    transition: background .12s ease, border-color .12s ease;
+  }
+  .zt-trigger:hover { background: var(--layer2); }
+  .zt-trigger.is-open { background: var(--brand-bg); border-color: var(--brand); }
+  .zt-trigger__glyph {
+    width: 17px; height: 17px; border-radius: 5px; display: grid; place-items: center;
+    background: var(--up-bg); color: var(--up); flex: none;
+  }
+  .zt-trigger__badge {
+    font-size: 10px; line-height: 1; padding: 3px 5px; border-radius: 5px;
+    background: var(--up-bg); color: var(--up); font-weight: 600;
+  }
+  .zt-trigger__chev { color: var(--text3); display: inline-flex; transition: transform .15s ease; }
+  .zt-trigger.is-open .zt-trigger__chev { transform: rotate(180deg); }
+
+  .conversation { flex: 1; overflow: hidden; padding: 28px 0; display: flex; justify-content: center; }
+  .chat { width: min(720px, 86%); display: flex; flex-direction: column; gap: 18px; opacity: .55; }
+  .bubble { padding: 12px 14px; border-radius: 12px; font-size: 12.5px; line-height: 1.7; }
+  .bubble.user { align-self: flex-end; background: var(--layer2); max-width: 78%; }
+  .bubble.bot { background: transparent; border: 1px dashed var(--border2); max-width: 92%; }
+  .bubble b { font-weight: 600; }
+  .skeleton { height: 11px; border-radius: 4px; background: var(--layer2); margin: 8px 0; }
+  .skeleton.w60 { width: 60%; } .skeleton.w80 { width: 80%; } .skeleton.w40 { width: 40%; }
+
+  /* ---------------------------------------------------------------- panel */
+  .zt-panel {
+    position: fixed; top: 58px; right: 18px; width: min(1000px, calc(100vw - 36px));
+    max-height: calc(100vh - 76px); display: flex; flex-direction: column;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+    box-shadow: var(--shadow); overflow: hidden; z-index: 60;
+    animation: drop .16s cubic-bezier(.2,.8,.3,1);
+  }
+  @keyframes drop { from { opacity: 0; transform: translateY(-6px) scale(.995); } to { opacity: 1; transform: none; } }
+  .zt-panel[hidden] { display: none; }
+
+  .zt-head {
+    display: flex; align-items: center; gap: 10px; padding: 11px 14px 9px; flex: none;
+  }
+  .zt-head__mark {
+    width: 26px; height: 26px; border-radius: 8px; background: var(--up); color: #fff;
+    display: grid; place-items: center; flex: none; box-shadow: 0 2px 8px var(--up-bg);
+  }
+  .zt-head__title { font-size: 13.5px; font-weight: 650; letter-spacing: .2px; }
+  .zt-head__date {
+    font-size: 10.5px; color: var(--text2); padding: 3px 7px; border-radius: 6px;
+    background: var(--layer2);
+  }
+  .zt-head__stats { display: flex; align-items: center; gap: 14px; margin-left: 8px; }
+  .stat { display: flex; align-items: baseline; gap: 5px; font-size: 11px; color: var(--text2); }
+  .stat b { font-size: 12.5px; color: var(--text); font-weight: 650; }
+  .stat b.up { color: var(--up); }
+  .stat b.warn { color: var(--warn); }
+  .zt-head__spacer { flex: 1; }
+  .zt-close {
+    width: 26px; height: 26px; border: 0; border-radius: 7px; background: transparent;
+    color: var(--text3); cursor: pointer; display: grid; place-items: center; font-size: 15px;
+  }
+  .zt-close:hover { background: var(--layer2); color: var(--text); }
+
+  .zt-tabs {
+    display: flex; align-items: stretch; gap: 2px; padding: 0 12px; flex: none;
+    border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none;
+  }
+  .zt-tabs::-webkit-scrollbar { display: none; }
+  .zt-tab {
+    position: relative; display: inline-flex; align-items: center; gap: 6px;
+    height: 38px; padding: 0 12px; border: 0; background: transparent; cursor: pointer;
+    color: var(--text2); font: inherit; font-size: 12.5px; white-space: nowrap; border-radius: 7px 7px 0 0;
+  }
+  .zt-tab:hover { color: var(--text); background: var(--layer1); }
+  .zt-tab.is-active { color: var(--up); font-weight: 650; }
+  .zt-tab.is-active::after {
+    content: ""; position: absolute; left: 10px; right: 10px; bottom: -1px; height: 2px;
+    border-radius: 2px; background: var(--up);
+  }
+  .zt-tab__count {
+    font-size: 10px; line-height: 1; padding: 3px 5px; border-radius: 5px;
+    background: var(--layer2); color: var(--text2); font-weight: 500;
+  }
+  .zt-tab.is-active .zt-tab__count { background: var(--up-bg); color: var(--up); }
+  .zt-tab__count i { font-style: normal; opacity: .6; }
+  .zt-tab__count.is-zero { opacity: .55; }
+
+  .zt-toolbar {
+    display: flex; align-items: center; gap: 8px; padding: 8px 14px; flex: none;
+    border-bottom: 1px solid var(--border); background: var(--layer1);
+  }
+  .zt-toolbar__summary { font-size: 11px; color: var(--text2); display: flex; align-items: center; gap: 8px; }
+  .legend { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--text3); }
+  .legend i { width: 7px; height: 7px; border-radius: 2px; display: inline-block; }
+  .legend .lg-up { background: var(--up); }
+  .legend .lg-grey { background: var(--text3); opacity: .5; }
+  .legend .lg-broken { background: var(--warn); }
+  .zt-toolbar__spacer { flex: 1; }
+  .sort-group { display: inline-flex; padding: 2px; border-radius: 8px; background: var(--layer2); gap: 2px; }
+  .sort-btn {
+    display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px;
+    border: 0; border-radius: 6px; background: transparent; color: var(--text2);
+    font: inherit; font-size: 11px; cursor: pointer; white-space: nowrap;
+  }
+  .sort-btn:hover { color: var(--text); }
+  .sort-btn.is-on { background: var(--panel); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+  .sort-btn.is-on .dir { color: var(--up); }
+  .zt-refresh {
+    display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px;
+    border: 1px solid var(--border2); border-radius: 7px; background: var(--panel);
+    color: var(--text); font: inherit; font-size: 11px; cursor: pointer;
+  }
+  .zt-refresh:hover { background: var(--layer2); }
+  .zt-refresh[disabled] { opacity: .65; cursor: default; }
+  .zt-refresh__time { color: var(--text3); font-size: 10.5px; }
+  .spin { animation: spin .7s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* ---------------------------------------------------------------- table */
+  .zt-body { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--border2) transparent; }
+  .zt-grid { display: grid; grid-template-columns: 208px 78px 84px 62px minmax(240px, 1fr) 70px 86px; align-items: center; }
+  .zt-thead {
+    position: sticky; top: 0; z-index: 2; height: 32px; padding: 0 14px;
+    background: var(--panel); border-bottom: 1px solid var(--border);
+    font-size: 10.5px; color: var(--text3); font-weight: 500;
+  }
+  .zt-thead > span { padding-right: 8px; }
+  .zt-thead .r { text-align: right; }
+  .zt-row {
+    height: 41px; padding: 0 14px; border-bottom: 1px solid var(--border);
+    cursor: default; transition: background .1s ease;
+  }
+  .zt-row:hover { background: var(--layer1); }
+  .zt-row.is-grey { opacity: .46; }
+  .zt-row.is-grey:hover { opacity: .62; background: var(--layer1); }
+  .cell-name { display: flex; align-items: center; gap: 7px; min-width: 0; padding-right: 8px; }
+  .cell-name__main { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .cell-name__title { font-size: 12.5px; font-weight: 600; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cell-name__sub { font-size: 10px; color: var(--text3); line-height: 1.2; white-space: nowrap; }
+  .chip {
+    font-size: 9.5px; line-height: 1; padding: 3px 5px; border-radius: 4px; flex: none;
+    background: var(--layer2); color: var(--text2); font-weight: 500;
+  }
+  .chip.promoted { background: var(--up-bg); color: var(--up); }
+  .chip.failed { background: var(--layer2); color: var(--text3); }
+  .chip.broken { background: var(--warn-bg); color: var(--warn); }
+  .cell-price { text-align: right; font-size: 12px; padding-right: 8px; }
+  .cell-pct { text-align: right; font-size: 12px; font-weight: 600; padding-right: 8px; }
+  .cell-pct.up { color: var(--up); } .cell-pct.down { color: var(--down); } .cell-pct.flat { color: var(--text2); }
+  .cell-board { font-size: 11.5px; color: var(--text2); padding-right: 8px; }
+  .cell-board b { color: var(--up); font-weight: 650; }
+  .cell-board.is-muted { color: var(--text3); font-size: 11px; }
+  .cell-reason { display: flex; align-items: center; gap: 5px; min-width: 0; padding-right: 10px; }
+  .tag {
+    flex: none; font-size: 9.5px; line-height: 1; padding: 3px 5px; border-radius: 4px;
+    color: var(--up); background: var(--up-bg); border: 1px solid transparent; white-space: nowrap;
+  }
+  .reason-text { font-size: 11px; color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cell-time { font-size: 11px; color: var(--text2); padding-right: 8px; }
+  .cell-fund { text-align: right; font-size: 11px; color: var(--text2); }
+  .zt-empty { padding: 56px 16px; text-align: center; color: var(--text3); font-size: 12px; }
+
+  .zt-foot {
+    flex: none; display: flex; align-items: center; gap: 8px; padding: 7px 14px;
+    border-top: 1px solid var(--border); background: var(--layer1);
+    font-size: 10px; color: var(--text3);
+  }
+  .zt-foot__dot { width: 5px; height: 5px; border-radius: 50%; background: var(--down); }
+
+  /* ---------------------------------------------------------------- float card */
+  .zt-float {
+    position: fixed; width: 300px; z-index: 80; border-radius: 12px;
+    background: var(--panel); border: 1px solid var(--border); box-shadow: var(--shadow-float);
+    overflow: hidden; animation: pop .12s ease-out;
+  }
+  @keyframes pop { from { opacity: 0; transform: translateY(3px) scale(.985); } to { opacity: 1; transform: none; } }
+  .zt-float__head { display: flex; align-items: center; gap: 7px; padding: 9px 11px 5px; }
+  .zt-float__name { font-size: 12.5px; font-weight: 650; }
+  .zt-float__code { font-size: 10px; color: var(--text3); }
+  .zt-float__spacer { flex: 1; }
+  .zt-float__price { text-align: right; }
+  .zt-float__price b { font-size: 15px; font-weight: 650; }
+  .zt-float__price span { display: block; font-size: 10.5px; font-weight: 600; }
+  .zt-float__price.up b, .zt-float__price.up span { color: var(--up); }
+  .zt-float__price.down b, .zt-float__price.down span { color: var(--down); }
+  .zt-float__chart { padding: 2px 6px 0; }
+  .zt-float__chart svg { display: block; width: 100%; height: auto; }
+  .zt-float__legend {
+    display: flex; align-items: center; gap: 12px; padding: 3px 12px 7px;
+    font-size: 9.5px; color: var(--text3);
+  }
+  .zt-float__legend i { display: inline-block; width: 10px; height: 2px; border-radius: 1px; margin-right: 4px; vertical-align: middle; }
+  .zt-float__meta {
+    display: flex; align-items: center; gap: 6px; padding: 7px 11px;
+    border-top: 1px solid var(--border); background: var(--layer1); font-size: 10px; color: var(--text2);
+    white-space: nowrap;
+  }
+  .zt-float__meta b { color: var(--text); font-weight: 600; }
+  .zt-float__live {
+    margin-left: auto; display: inline-flex; align-items: center; gap: 4px; font-size: 9.5px; color: var(--down);
+  }
+  .zt-float__live i { width: 5px; height: 5px; border-radius: 50%; background: var(--down); animation: pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .25; } }
+
+  /* prototype-only control */
+  .proto-bar {
+    position: fixed; left: 12px; bottom: 12px; z-index: 100; display: flex; align-items: center; gap: 8px;
+    padding: 6px 10px; border-radius: 9px; background: var(--panel); border: 1px dashed var(--border2);
+    font-size: 10.5px; color: var(--text3); box-shadow: var(--shadow-float);
+  }
+  .proto-bar button {
+    border: 1px solid var(--border2); background: transparent; color: var(--text2);
+    border-radius: 6px; height: 22px; padding: 0 8px; font: inherit; font-size: 10.5px; cursor: pointer;
+  }
+  .proto-bar button:hover { background: var(--layer2); color: var(--text); }
+  @media (max-width: 860px) {
+    .zt-panel { width: calc(100vw - 16px); right: 8px; top: 54px; }
+    .zt-head__stats { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand__mark">D</div>
+      <div class="brand__name">DeepSeek Harness</div>
+    </div>
+    <div class="side-label">工作区</div>
+    <div class="side-item is-active"><span class="side-item__dot"></span>连板天梯插件 · 需求评审</div>
+    <div class="side-item"><span class="side-item__dot"></span>新能源新车月度报告</div>
+    <div class="side-item"><span class="side-item__dot"></span>待办清单插件 v0.2.0</div>
+    <div class="side-item"><span class="side-item__dot"></span>Windows 沙箱 ACL 排查</div>
+    <div class="sidebar__foot">原型 · 非最终实现</div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar__title">连板天梯插件 · 需求评审</div>
+      <span class="topbar__sub">/ D:\dsharness\dsh-zt-ladder</span>
+      <div class="topbar__spacer"></div>
+      <div class="topbar__utilities" id="utilities">
+        <button class="zt-trigger" id="ztTrigger" type="button" aria-haspopup="dialog" aria-expanded="false">
+          <span class="zt-trigger__glyph">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M13.5 2c.3 3.6-1.8 5.9-3.6 7.9-1.5 1.7-2.9 3.4-2.9 5.6 0 2.6 2 4.5 4.5 4.5S16 18 16 15.5c0-1.2-.4-2.3-1.1-3.3.2 1-.1 1.9-.7 2.6.2-3.2-1.1-5.6-2.6-7.3-.2 1.9-1 3.3-2 4.5.5-2.7.9-5.6 1.9-7.8C12.2 2.9 12.9 2.3 13.5 2Z"/><path d="M9 15.2c0-1.9 1.1-3.2 2.2-4.5.6 1.2 1 2.3 1 3.5 0 1.4-1 2.4-2.3 2.4-1 0-1.9-.6-1.9-1.4Z" opacity=".55"/></svg>
+          </span>
+          <span>连板天梯</span>
+          <span class="zt-trigger__badge" id="triggerBadge">最高4板</span>
+          <span class="zt-trigger__chev">
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </span>
+        </button>
+        <button class="icon-btn" title="历史会话" aria-label="历史会话">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 8v5l3 2"/><circle cx="12" cy="12" r="8.5"/></svg>
+        </button>
+        <button class="icon-btn" title="更多" aria-label="更多">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="6" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="18" cy="12" r="1.6"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="conversation">
+      <div class="chat">
+        <div class="bubble user">我想做一个 A 股连板天梯即时分析的 DSH 插件：顶部按钮点开是 tab 栏，二板以上要展示昨日所有候选票，未晋级的置灰；带涨跌幅排序、涨停时间排序、每个 tab 独立刷新，鼠标悬停看实时分时。</div>
+        <div class="bubble bot">
+          <b>先给需求分析与技术可行性，原型确认后再写代码。</b>
+          <div class="skeleton w80"></div>
+          <div class="skeleton w60"></div>
+          <div class="skeleton w40"></div>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<!-- panel -->
+<section class="zt-panel" id="ztPanel" role="dialog" aria-label="连板天梯" hidden>
+  <header class="zt-head">
+    <div class="zt-head__mark">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M13.5 2c.3 3.6-1.8 5.9-3.6 7.9-1.5 1.7-2.9 3.4-2.9 5.6 0 2.6 2 4.5 4.5 4.5S16 18 16 15.5c0-1.2-.4-2.3-1.1-3.3.2 1-.1 1.9-.7 2.6.2-3.2-1.1-5.6-2.6-7.3-.2 1.9-1 3.3-2 4.5.5-2.7.9-5.6 1.9-7.8C12.2 2.9 12.9 2.3 13.5 2Z"/></svg>
+    </div>
+    <div>
+      <div class="zt-head__title">连板天梯</div>
+    </div>
+    <span class="zt-head__date num" id="tradeDate">2026-11-27</span>
+    <div class="zt-head__stats" id="headStats"></div>
+    <div class="zt-head__spacer"></div>
+    <button class="zt-close" id="ztClose" type="button" aria-label="关闭">✕</button>
+  </header>
+
+  <nav class="zt-tabs" id="ztTabs" role="tablist" aria-label="连板梯队"></nav>
+
+  <div class="zt-toolbar">
+    <div class="zt-toolbar__summary" id="tabSummary"></div>
+    <div class="zt-toolbar__spacer"></div>
+    <div class="sort-group" role="group" aria-label="排序">
+      <button class="sort-btn" type="button" data-sort="pct" id="sortPct">涨跌幅 <span class="dir">↓</span></button>
+      <button class="sort-btn is-on" type="button" data-sort="fbt" id="sortFbt">涨停时间 ↑</button>
+    </div>
+    <button class="zt-refresh" type="button" id="ztRefresh">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" id="refreshIcon"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></svg>
+      <span>刷新</span>
+      <span class="zt-refresh__time num" id="refreshTime">11:03:12</span>
+    </button>
+  </div>
+
+  <div class="zt-body" id="ztBody">
+    <div class="zt-grid zt-thead">
+      <span>名称 / 代码</span><span class="r">价格</span><span class="r">涨跌幅</span><span>连板</span>
+      <span>涨停原因 / 题材</span><span>首封</span><span class="r">封单</span>
+    </div>
+    <div id="ztRows"></div>
+  </div>
+
+  <footer class="zt-foot">
+    <span class="zt-foot__dot"></span>
+    <span id="footText">原型演示 · 2026-11-27 盘中快照 · 涨停池/原因/价格来自东方财富、选股宝、同花顺</span>
+  </footer>
+</section>
+
+<div class="proto-bar" id="protoBar">
+  <span>原型控制</span>
+  <button type="button" id="themeToggle">🌙 深色</button>
+  <button type="button" id="openToggle">打开面板</button>
+  <span>（非插件 UI）</span>
+</div>
+
+<script src="data.js"></script>
+<script>
+(() => {
+  'use strict'
+  const DATA = window.__ZT_DATA__
+  if (!DATA) {
+    document.body.innerHTML = '<p style="padding:24px;font:14px sans-serif">缺少 data.js：请先运行 <code>node prototype/tools/fetch-poc.mjs</code>。</p>'
+    return
+  }
+
+  const state = {
+    tab: 'b2',
+    sort: 'fbt',
+    dir: -1,
+    open: true,
+    refreshing: false,
+    updatedAt: (() => {
+      const at = new Date(DATA.generatedAt)
+      if (Number.isNaN(at.getTime())) return '11:03:12'
+      return [at.getHours(), at.getMinutes(), at.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':')
+    })(),
+    hovered: undefined,
+  }
+
+  const els = {
+    trigger: document.getElementById('ztTrigger'),
+    badge: document.getElementById('triggerBadge'),
+    panel: document.getElementById('ztPanel'),
+    tabs: document.getElementById('ztTabs'),
+    summary: document.getElementById('tabSummary'),
+    headStats: document.getElementById('headStats'),
+    rows: document.getElementById('ztRows'),
+    body: document.getElementById('ztBody'),
+    refresh: document.getElementById('ztRefresh'),
+    refreshIcon: document.getElementById('refreshIcon'),
+    refreshTime: document.getElementById('refreshTime'),
+    close: document.getElementById('ztClose'),
+    sortPct: document.getElementById('sortPct'),
+    sortFbt: document.getElementById('sortFbt'),
+    tradeDate: document.getElementById('tradeDate'),
+    foot: document.getElementById('footText'),
+    themeToggle: document.getElementById('themeToggle'),
+    openToggle: document.getElementById('openToggle'),
+    protoBar: document.getElementById('protoBar'),
+  }
+
+  // ------------------------------------------------------------------ helpers
+  const money = (value) => {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+    if (Math.abs(value) >= 1e8) return (value / 1e8).toFixed(2) + '亿'
+    if (Math.abs(value) >= 1e4) return (value / 1e4).toFixed(0) + '万'
+    return String(Math.round(value))
+  }
+  const pctText = (value) => {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+    return (value >= 0 ? '+' : '') + value.toFixed(2) + '%'
+  }
+  const pctClass = (value) => (typeof value !== 'number' ? 'flat' : value > 0 ? 'up' : value < 0 ? 'down' : 'flat')
+  const esc = (value) => String(value ?? '').replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]))
+  const clock = () => {
+    const now = new Date()
+    return [now.getHours(), now.getMinutes(), now.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':')
+  }
+  const tabOf = (key) => DATA.tabs.find((tab) => tab.key === key) ?? DATA.tabs[0]
+  const isPromotedState = (row) => row.state === 'sealed' || row.state === 'promoted'
+
+  // ------------------------------------------------------------------ tabs view
+  function tabCount(tab) {
+    if (tab.key === 'b1') return String(tab.candidates)
+    return `${tab.promoted}<i>/${tab.candidates}</i>`
+  }
+
+  function renderTabs() {
+    els.tabs.innerHTML = DATA.tabs.map((tab) => {
+      const active = tab.key === state.tab
+      const zero = tab.key !== 'b1' && tab.promoted === 0
+      return `<button class="zt-tab${active ? ' is-active' : ''}" type="button" role="tab"
+        aria-selected="${active}" data-tab="${tab.key}">
+        ${esc(tab.label)}<span class="zt-tab__count${zero ? ' is-zero' : ''}">${tabCount(tab)}</span>
+      </button>`
+    }).join('')
+  }
+
+  // ------------------------------------------------------------------ header
+  function renderHead() {
+    const stats = DATA.stats
+    els.tradeDate.textContent = DATA.tradeDate
+    els.headStats.innerHTML = [
+      `<span class="stat">涨停 <b class="up num">${stats.limitUp}</b></span>`,
+      `<span class="stat">炸板 <b class="warn num">${stats.broken}</b></span>`,
+      `<span class="stat">最高 <b class="num">${stats.maxBoard}板</b></span>`,
+      `<span class="stat">昨日涨停 <b class="num">${stats.prevLimitUp}</b></span>`,
+    ].join('')
+    els.badge.textContent = `最高${stats.maxBoard}板`
+  }
+
+  // ------------------------------------------------------------------ rows
+  function rowsOfTab() {
+    const tab = state.tab
+    const rows = DATA.rows.filter((row) => row.tab === tab)
+    const promotedFirst = (row) => (isPromotedState(row) ? 0 : 1)
+    if (state.sort === 'pct') {
+      rows.sort((a, b) => {
+        const pa = typeof a.pct === 'number' ? a.pct : -999
+        const pb = typeof b.pct === 'number' ? b.pct : -999
+        return state.dir === -1 ? pb - pa : pa - pb
+      })
+    } else {
+      rows.sort((a, b) => {
+        const group = promotedFirst(a) - promotedFirst(b)
+        if (group !== 0) return group
+        if (isPromotedState(a) && isPromotedState(b)) {
+          return (a.fbtValue ?? 999999) - (b.fbtValue ?? 999999)
+        }
+        return (b.pct ?? -999) - (a.pct ?? -999)
+      })
+    }
+    return rows
+  }
+
+  function reasonCell(row) {
+    const tags = (row.plates ?? []).slice(0, 2).map((plate) => `<span class="tag">${esc(plate)}</span>`).join('')
+    return `<div class="cell-reason" title="${esc(row.reason)}">${tags}<span class="reason-text">${esc(row.reason)}</span></div>`
+  }
+
+  function boardCell(row) {
+    if (state.tab === 'b1' || row.state === 'sealed') return '<span class="cell-board is-muted">首板</span>'
+    if (row.state === 'promoted') return `<span class="cell-board"><b>${row.lbc}板</b></span>`
+    return '<span class="cell-board">—</span>'
+  }
+
+  function statusChip(row) {
+    if (row.state === 'promoted') return '<span class="chip promoted">晋级</span>'
+    if (row.state === 'broken') return '<span class="chip broken">炸板</span>'
+    if (row.state === 'failed') return '<span class="chip failed">未晋级</span>'
+    return ''
+  }
+
+  function subLine(row) {
+    if (state.tab === 'b1') return esc(row.code)
+    const prev = row.prevLbc ?? (Number(state.tab.slice(1)) - 1)
+    return `${esc(row.code)} · 昨日${prev}板`
+  }
+
+  function renderRows() {
+    const rows = rowsOfTab()
+    if (rows.length === 0) {
+      els.rows.innerHTML = '<div class="zt-empty">该梯队今日无候选股票</div>'
+      return
+    }
+    els.rows.innerHTML = rows.map((row, index) => {
+      const grey = !isPromotedState(row)
+      const pct = typeof row.pct === 'number' ? row.pct : undefined
+      return `<div class="zt-grid zt-row${grey ? ' is-grey' : ''}" data-code="${esc(row.code)}" data-index="${index}">
+        <div class="cell-name">
+          ${statusChip(row)}
+          <div class="cell-name__main">
+            <span class="cell-name__title">${esc(row.name)}</span>
+            <span class="cell-name__sub num">${subLine(row)}</span>
+          </div>
+        </div>
+        <div class="cell-price num">${row.price === undefined ? '—' : row.price.toFixed(2)}</div>
+        <div class="cell-pct num ${pctClass(pct)}">${pctText(pct)}</div>
+        ${boardCell(row)}
+        ${reasonCell(row)}
+        <div class="cell-time num">${row.fbt ?? '—'}</div>
+        <div class="cell-fund num">${money(row.fund)}</div>
+      </div>`
+    }).join('')
+  }
+
+  function renderSummary() {
+    const tab = tabOf(state.tab)
+    if (tab.key === 'b1') {
+      els.summary.innerHTML = `今日首板 <b class="num" style="color:var(--up)">${tab.candidates}</b> 家 · 全部封板`
+    } else {
+      const failed = tab.candidates - tab.promoted
+      els.summary.innerHTML = `晋级 <b class="num" style="color:var(--up)">${tab.promoted}</b> / 候选 <b class="num">${tab.candidates}</b> · 未晋级 <b class="num">${failed}</b>
+        <span class="legend"><i class="lg-up"></i>晋级</span>
+        <span class="legend"><i class="lg-grey"></i>未晋级</span>
+        <span class="legend"><i class="lg-broken"></i>炸板</span>`
+    }
+  }
+
+  function renderSort() {
+    els.sortPct.classList.toggle('is-on', state.sort === 'pct')
+    els.sortFbt.classList.toggle('is-on', state.sort === 'fbt')
+    const dir = els.sortPct.querySelector('.dir')
+    dir.textContent = state.dir === -1 ? '↓' : '↑'
+  }
+
+  function renderPanel() {
+    renderTabs()
+    renderHead()
+    renderSummary()
+    renderSort()
+    renderRows()
+    els.refreshTime.textContent = state.updatedAt
+    els.foot.textContent = `原型演示 · ${DATA.tradeDate} 盘中快照 · 涨停池/原因/价格来自东方财富、选股宝、同花顺 · 共 ${DATA.stats.limitUp} 家涨停`
+  }
+
+  // ------------------------------------------------------------------ panel open/close
+  function setOpen(open) {
+    state.open = open
+    els.panel.hidden = !open
+    els.trigger.classList.toggle('is-open', open)
+    els.trigger.setAttribute('aria-expanded', String(open))
+    if (open) {
+      renderPanel()
+      els.body.scrollTop = 0
+    } else {
+      hideFloat()
+    }
+  }
+
+  // ------------------------------------------------------------------ refresh
+  function refresh() {
+    if (state.refreshing) return
+    state.refreshing = true
+    els.refresh.disabled = true
+    els.refreshIcon.classList.add('spin')
+    const started = clock()
+    setTimeout(() => {
+      state.refreshing = false
+      state.updatedAt = started
+      els.refresh.disabled = false
+      els.refreshIcon.classList.remove('spin')
+      els.refreshTime.textContent = started
+      renderRows()
+    }, 700)
+  }
+
+  // ------------------------------------------------------------------ minute data
+  function hashOf(text) {
+    let hash = 2166136261
+    for (let i = 0; i < text.length; i += 1) {
+      hash ^= text.charCodeAt(i)
+      hash = Math.imul(hash, 16777619)
+    }
+    return hash >>> 0
+  }
+
+  function synthesize(code, preClose, target) {
+    const seed = hashOf(code)
+    let s = seed >>> 0
+    const rand = () => {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0
+      return s / 4294967296
+    }
+    const points = 74
+    const lastTarget = Number.isFinite(target) && target > 0 ? target : preClose * 1.03
+    let price = preClose
+    let sum = 0
+    const rows = []
+    for (let i = 0; i < points; i += 1) {
+      const pull = (lastTarget - price) / Math.max(1, points - i)
+      price += pull + (rand() - 0.5) * preClose * 0.004
+      price = Math.max(preClose * 0.93, Math.min(preClose * 1.11, price))
+      sum += price
+      const avg = sum / (i + 1)
+      rows.push([minutesLabel(i), price, avg, 2000 + rand() * 26000])
+    }
+    return { preClose, points: rows }
+  }
+
+  function minutesLabel(index) {
+    const total = 9 * 60 + 30 + index
+    const hh = String(Math.floor(total / 60)).padStart(2, '0')
+    const mm = String(total % 60).padStart(2, '0')
+    return `${hh}:${mm}`
+  }
+
+  const minuteCache = new Map()
+  function minuteOf(row) {
+    if (minuteCache.has(row.code)) return minuteCache.get(row.code)
+    const real = DATA.minuteByCode[row.code]
+    let series
+    if (real) {
+      series = { preClose: real.preClose, points: real.points.map((point) => [point[0], point[1], point[2], point[3]]) }
+    } else {
+      const price = typeof row.price === 'number' ? row.price : 10
+      const pct = typeof row.pct === 'number' ? row.pct : 3
+      const preClose = price / (1 + pct / 100)
+      series = synthesize(row.code, preClose, price)
+    }
+    minuteCache.set(row.code, series)
+    return series
+  }
+
+  function chartSvg(row) {
+    const series = minuteOf(row)
+    const points = series.points
+    const width = 288
+    const height = 128
+    const padTop = 8
+    const padBottom = 16
+    const priceHeight = 84
+    const volTop = padTop + priceHeight + 4
+    const volHeight = 18
+    const preClose = series.preClose
+    const closes = points.map((point) => point[1])
+    const avgs = points.map((point) => point[2]).filter((value) => Number.isFinite(value))
+    const all = [preClose, ...closes, ...avgs]
+    let min = Math.min(...all)
+    let max = Math.max(...all)
+    if (!Number.isFinite(min) || !Number.isFinite(max) || max - min < preClose * 0.004) {
+      min = preClose * 0.995
+      max = preClose * 1.005
+    }
+    const pad = (max - min) * 0.12
+    min -= pad
+    max += pad
+    const totalSlots = 241
+    const x = (index) => 6 + (index / (totalSlots - 1)) * (width - 12)
+    const y = (value) => padTop + (1 - (value - min) / (max - min)) * priceHeight
+    const pathOf = (values) => values.map((value, index) => `${index === 0 ? 'M' : 'L'}${x(index).toFixed(1)},${y(value).toFixed(1)}`).join(' ')
+    const pricePath = pathOf(closes)
+    const avgPath = pathOf(avgs)
+    const areaPath = `${pricePath} L${x(closes.length - 1).toFixed(1)},${(padTop + priceHeight).toFixed(1)} L${x(0).toFixed(1)},${(padTop + priceHeight).toFixed(1)} Z`
+    const last = closes[closes.length - 1]
+    const up = last >= preClose
+    const color = up ? 'var(--up)' : 'var(--down)'
+    const maxVolume = Math.max(...points.map((point) => point[3]), 1)
+    const bars = points.map((point, index) => {
+      const barHeight = Math.max(1, (point[3] / maxVolume) * volHeight)
+      const barColor = point[1] >= (index === 0 ? preClose : points[index - 1][1]) ? 'var(--up)' : 'var(--down)'
+      return `<rect x="${(x(index) - 1.1).toFixed(1)}" y="${(volTop + volHeight - barHeight).toFixed(1)}" width="2.2" height="${barHeight.toFixed(1)}" rx="0.8" fill="${barColor}" opacity=".28"/>`
+    }).join('')
+    const grid = [0.25, 0.5, 0.75].map((ratio) => {
+      const gy = (padTop + ratio * priceHeight).toFixed(1)
+      return `<line x1="6" y1="${gy}" x2="${width - 6}" y2="${gy}" stroke="var(--grid)" stroke-width="1"/>`
+    }).join('')
+    const label = (text, lx, ly, anchor = 'start') =>
+      `<text x="${lx}" y="${ly}" fill="var(--text3)" font-size="8.5" text-anchor="${anchor}" font-family="var(--font)">${text}</text>`
+    return `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="${esc(row.name)} 分时">
+      ${grid}
+      <line x1="6" y1="${y(preClose).toFixed(1)}" x2="${width - 6}" y2="${y(preClose).toFixed(1)}" stroke="var(--text3)" stroke-width="0.8" stroke-dasharray="3 3" opacity=".55"/>
+      <path d="${areaPath}" fill="${color}" opacity=".1"/>
+      <path d="${pricePath}" fill="none" stroke="${color}" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+      <path d="${avgPath}" fill="none" stroke="var(--warn)" stroke-width="1" opacity=".9"/>
+      <circle cx="${x(closes.length - 1).toFixed(1)}" cy="${y(last).toFixed(1)}" r="2.2" fill="${color}"/>
+      ${bars}
+      ${label(max.toFixed(2), 7, 14)}
+      ${label(min.toFixed(2), 7, padTop + priceHeight - 2)}
+      ${label('09:30', 6, height - 4)}
+      ${label('11:30/13:00', width / 2, height - 4, 'middle')}
+      ${label('15:00', width - 6, height - 4, 'end')}
+    </svg>`
+  }
+
+  // ------------------------------------------------------------------ float card
+  let floatEl = undefined
+  function hideFloat() {
+    state.hovered = undefined
+    if (floatEl) {
+      floatEl.remove()
+      floatEl = undefined
+    }
+  }
+
+  function showFloat(row, anchorRect) {
+    hideFloat()
+    state.hovered = row.code
+    floatEl = document.createElement('div')
+    floatEl.className = 'zt-float'
+    const pct = row.pct
+    floatEl.innerHTML = `
+      <div class="zt-float__head">
+        <span class="zt-float__name">${esc(row.name)}</span>
+        <span class="zt-float__code num">${esc(row.code)}</span>
+        ${isPromotedState(row) ? '<span class="chip promoted">晋级</span>' : row.state === 'broken' ? '<span class="chip broken">炸板</span>' : '<span class="chip failed">未晋级</span>'}
+        <span class="zt-float__spacer"></span>
+        <span class="zt-float__price ${pctClass(pct)}">
+          <b class="num">${row.price === undefined ? '—' : row.price.toFixed(2)}</b>
+          <span class="num">${pctText(pct)}</span>
+        </span>
+      </div>
+      <div class="zt-float__chart">${chartSvg(row)}</div>
+      <div class="zt-float__legend">
+        <span><i style="background:${pctClass(pct) === 'down' ? 'var(--down)' : 'var(--up)'}"></i>分时</span>
+        <span><i style="background:var(--warn)"></i>均价</span>
+        <span><i style="background:var(--text3);opacity:.6"></i>昨收</span>
+      </div>
+      <div class="zt-float__meta">
+        <span>${isPromotedState(row) ? `首封 <b>${row.fbt ?? '—'}</b> · 封单 <b>${money(row.fund)}</b>` : `昨日${row.prevLbc}板 · 今日 <b>${pctText(pct)}</b>`}</span>
+        <span class="zt-float__live"><i></i>实时分时</span>
+      </div>`
+    document.body.appendChild(floatEl)
+
+    const width = 300
+    const height = floatEl.offsetHeight || 220
+    const margin = 12
+    let left = anchorRect.right + 14
+    let top = anchorRect.top - 6
+    if (left + width > window.innerWidth - margin) left = anchorRect.left - width - 14
+    if (left < margin) left = margin
+    if (top + height > window.innerHeight - margin) top = window.innerHeight - height - margin
+    if (top < margin) top = margin
+    floatEl.style.left = `${Math.round(left)}px`
+    floatEl.style.top = `${Math.round(top)}px`
+  }
+
+  // ------------------------------------------------------------------ events
+  els.tabs.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-tab]')
+    if (!button) return
+    state.tab = button.dataset.tab
+    state.sort = 'fbt'
+    state.dir = -1
+    hideFloat()
+    renderPanel()
+    els.body.scrollTop = 0
+  })
+
+  els.sortPct.addEventListener('click', () => {
+    if (state.sort === 'pct') state.dir = state.dir === -1 ? 1 : -1
+    else { state.sort = 'pct'; state.dir = -1 }
+    renderSort()
+    renderRows()
+  })
+  els.sortFbt.addEventListener('click', () => {
+    state.sort = 'fbt'
+    state.dir = -1
+    renderSort()
+    renderRows()
+  })
+
+  els.rows.addEventListener('mouseover', (event) => {
+    const rowEl = event.target.closest('.zt-row')
+    if (!rowEl) return
+    const code = rowEl.dataset.code
+    if (state.hovered === code) return
+    const row = DATA.rows.find((item) => item.code === code && item.tab === state.tab)
+    if (!row) return
+    showFloat(row, rowEl.getBoundingClientRect())
+  })
+  els.rows.addEventListener('mouseleave', hideFloat)
+
+  els.refresh.addEventListener('click', refresh)
+  els.close.addEventListener('click', () => setOpen(false))
+  els.trigger.addEventListener('click', () => setOpen(!state.open))
+  els.openToggle.addEventListener('click', () => setOpen(!state.open))
+
+  els.themeToggle.addEventListener('click', () => {
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'
+    document.documentElement.dataset.theme = next
+    els.themeToggle.textContent = next === 'dark' ? '☀ 浅色' : '🌙 深色'
+  })
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') setOpen(false)
+  })
+  document.addEventListener('click', (event) => {
+    if (!state.open) return
+    if (els.panel.contains(event.target)) return
+    if (els.trigger.contains(event.target)) return
+    if (event.target.closest('.zt-float')) return
+    setOpen(false)
+  })
+  window.addEventListener('blur', hideFloat)
+
+  // ------------------------------------------------------------------ deep link for screenshots
+  const params = new URLSearchParams(location.search)
+  if (params.get('theme') === 'dark') {
+    document.documentElement.dataset.theme = 'dark'
+    els.themeToggle.textContent = '☀ 浅色'
+  }
+  if (params.get('tab')) state.tab = params.get('tab')
+  if (params.get('sort') === 'pct') { state.sort = 'pct'; state.dir = Number(params.get('dir') || -1) }
+  if (params.get('open') === '0') setOpen(false)
+  else { setOpen(true) }
+
+  if (params.get('shot') === '1') els.protoBar.style.display = 'none'
+
+  const hoverCode = params.get('hover')
+  if (hoverCode) {
+    const timer = setTimeout(() => {
+      const rowEl = els.rows.querySelector(`[data-code="${hoverCode}"]`)
+      if (!rowEl) return
+      rowEl.scrollIntoView({ block: 'center' })
+      const row = DATA.rows.find((item) => item.code === hoverCode && item.tab === state.tab)
+      if (!row) return
+      setTimeout(() => showFloat(row, rowEl.getBoundingClientRect()), 60)
+    }, 120)
+    void timer
+  }
+})()
+</script>
+</body>
+</html>
