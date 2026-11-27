@@ -1,0 +1,20 @@
+- insert:
+    - id: dsh-zt-ladder
+      name: dsh-zt-ladder
+      config:
+        autoRefreshSec: 3
+        includeBJ: true
+        tabs:
+          - b1
+          - b2
+          - b3
+          - b4
+          - b5
+          - b6
+          - b7
+        ladderCacheMs: 2500
+        timelineCacheMs: 10000
+        reasonRefreshSec: 60
+        httpTimeoutMs: 8000
+        maxReasonLength: 160
+        proxy: ''

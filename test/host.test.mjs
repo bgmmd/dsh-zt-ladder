@@ -1,0 +1,110 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { assembleLadder, formatYmd, resolveConfig, shortTime, sortTabRows, __internal } from '../index.js'
+
+const settings = resolveConfig({ autoRefreshSec: 3 })
+
+const today = [
+  { c: '000001', m: 0, n: '新首板A', p: 11000, zdp: 10, lbc: 1, fbt: 93000, fund: 1e8, hybk: '软件' },
+  { c: '000002', m: 0, n: '新首板B', p: 5500, zdp: 9.98, lbc: 1, fbt: 93100, fund: 2e8, hybk: '硬件' },
+  { c: '600001', m: 1, n: '晋级二板', p: 12000, zdp: 10, lbc: 2, fbt: 92500, fund: 3e8, hybk: '软件' },
+  { c: '600002', m: 1, n: '晋级三板', p: 13000, zdp: 10, lbc: 3, fbt: 92501, fund: 4e8, hybk: '软件' },
+  { c: '600003', m: 1, n: '晋级四板', p: 14000, zdp: 10, lbc: 4, fbt: 92502, fund: 5e8, hybk: '软件' },
+  { c: '600004', m: 1, n: '晋级五板', p: 15000, zdp: 10, lbc: 5, fbt: 92503, fund: 6e8, hybk: '软件' },
+  { c: '600005', m: 1, n: '晋级六板', p: 16000, zdp: 10, lbc: 6, fbt: 92504, fund: 7e8, hybk: '软件' },
+  { c: '600006', m: 1, n: '晋级七板', p: 17000, zdp: 10, lbc: 7, fbt: 92505, fund: 8e8, hybk: '软件' },
+]
+
+const prev = [
+  { c: '600001', m: 1, n: '晋级二板', lbc: 1, fbt: 93000, hybk: '软件' },
+  { c: '600002', m: 1, n: '晋级三板', lbc: 2, fbt: 93001, hybk: '软件' },
+  { c: '600003', m: 1, n: '晋级四板', lbc: 3, fbt: 93002, hybk: '软件' },
+  { c: '600004', m: 1, n: '晋级五板', lbc: 4, fbt: 93003, hybk: '软件' },
+  { c: '600005', m: 1, n: '晋级六板', lbc: 5, fbt: 93004, hybk: '软件' },
+  { c: '600006', m: 1, n: '晋级七板', lbc: 6, fbt: 93005, hybk: '软件' },
+  { c: '600010', m: 1, n: '掉队首板', lbc: 1, fbt: 93010, hybk: '软件' },
+  { c: '600011', m: 1, n: '炸板首板', lbc: 1, fbt: 93011, hybk: '软件' },
+  { c: '600012', m: 1, n: '掉队二板', lbc: 2, fbt: 93012, hybk: '软件' },
+]
+
+const zb = [{ c: '600011', m: 1, n: '炸板首板', zbc: 2 }]
+
+test('shortTime formats the exchange time field', () => {
+  assert.equal(shortTime(92500), '09:25:00')
+  assert.equal(shortTime(93018), '09:30:18')
+  assert.equal(shortTime(0), undefined)
+  assert.equal(shortTime(undefined), undefined)
+})
+
+test('formatYmd renders an iso trade date', () => {
+  assert.equal(formatYmd('20261127'), '2026-11-27')
+  assert.equal(formatYmd('bad'), 'bad')
+})
+
+test('resolveConfig clamps invalid values and normalizes tabs', () => {
+  const merged = resolveConfig({ autoRefreshSec: -3, tabs: ['b1', 'b2', 'nope'], maxReasonLength: 0 })
+  assert.equal(merged.autoRefreshSec, 3)
+  assert.deepEqual(merged.tabs, ['b1', 'b2'])
+  assert.equal(merged.maxReasonLength, 160)
+  assert.equal(merged.includeBJ, true)
+  assert.deepEqual(__internal.DEFAULTS.tabs.length, 7)
+})
+
+test('assembleLadder maps yesterday candidates to today promotion states', () => {
+  const reasons = new Map([
+    ['600010', { text: '算力+并购', source: 'xuangubao', plates: ['算力'] }],
+  ])
+  const { tabs, rows, stats } = assembleLadder({
+    todayPool: today, prevPool: prev, zbPool: zb, reasonMap: reasons, settings,
+  })
+  const byKey = new Map(tabs.map((tab) => [tab.key, tab]))
+  assert.deepEqual(
+    tabs.map((tab) => [tab.key, tab.promoted, tab.candidates]),
+    [['b1', 2, 2], ['b2', 1, 3], ['b3', 1, 2], ['b4', 1, 1], ['b5', 1, 1], ['b6', 1, 1], ['b7', 1, 1]],
+  )
+  assert.equal(byKey.get('b2').label, '二板')
+
+  const b2 = rows.filter((row) => row.tab === 'b2')
+  assert.equal(b2.length, 3)
+  const promoted = b2.find((row) => row.code === '600001')
+  assert.equal(promoted.state, 'promoted')
+  assert.equal(promoted.prevLbc, 1)
+  assert.equal(promoted.fbt, '09:25:00')
+  const failed = b2.find((row) => row.code === '600010')
+  assert.equal(failed.state, 'failed')
+  assert.equal(failed.lbc, 0)
+  assert.equal(failed.reasonSource, 'xuangubao')
+  assert.equal(failed.plates[0], '算力')
+  const broken = rows.find((row) => row.code === '600011')
+  assert.equal(broken.state, 'broken')
+
+  // f1 (yesterday 6 boards) belongs to the aggregate b7 tab only.
+  assert.ok(rows.some((row) => row.tab === 'b7' && row.code === '600006' && row.state === 'promoted'))
+
+  assert.deepEqual(stats, { limitUp: 8, broken: 1, prevLimitUp: 9, maxBoard: 7 })
+})
+
+test('assembleLadder respects the configured tab set', () => {
+  const { tabs } = assembleLadder({
+    todayPool: today, prevPool: prev, zbPool: zb, settings: resolveConfig({ tabs: ['b1', 'b2'] }),
+  })
+  assert.deepEqual(tabs.map((tab) => tab.key), ['b1', 'b2'])
+})
+
+test('sortTabRows puts promoted rows first, ordered by seal time', () => {
+  const sorted = sortTabRows([
+    { code: 'x', state: 'failed', pct: 7 },
+    { code: 'y', state: 'promoted', fbtValue: 93001 },
+    { code: 'z', state: 'promoted', fbtValue: 92500 },
+    { code: 'w', state: 'failed', pct: -2 },
+  ])
+  assert.deepEqual(sorted.map((row) => row.code), ['z', 'y', 'x', 'w'])
+})
+
+test('rows fall back to the industry when no reason source hits', () => {
+  const { rows } = assembleLadder({
+    todayPool: [today[0]], prevPool: [], zbPool: [], settings,
+  })
+  assert.equal(rows[0].reason, '软件')
+  assert.equal(rows[0].reasonSource, 'eastmoney-industry')
+})

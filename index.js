@@ -1,0 +1,806 @@
+/**
+ * Host half of the `dsh-zt-ladder` bundle.
+ *
+ * Owns every outbound request and every cache; the Client only reads same-origin
+ * JSON. Three routes:
+ *
+ * - `ladder`   — today's limit-up pool, the previous session's pool, today's
+ *                broken-seal pool, live quotes for the failed candidates and the
+ *                promotion reasons, assembled into the seven ladder tabs;
+ * - `timeline` — one stock's intraday minute line for the hover popover;
+ * - `meta`     — trading dates, market status and source health.
+ *
+ * Data sources are public and unofficial (Eastmoney, XuanGuBao, 10jqka,
+ * Tencent). Every fetch is bounded, retried once, deduplicated and cached for
+ * the interval the Loader row configures.
+ *
+ * @module dsh-zt-ladder
+ */
+
+/** Same-origin JSON namespace owned by this plugin. */
+const ROUTE_PREFIX = '/dsh-zt-ladder/api'
+/** Every accepted body is a small JSON object. */
+const MAX_BODY_BYTES = 32 * 1024
+
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+const EM_UT = '7eea3edcaed734bea9cbfc24409ed989'
+const HEADERS_EM = { 'user-agent': UA, referer: 'https://quote.eastmoney.com/ztb/detail', accept: '*/*' }
+const HEADERS_THS = {
+  'user-agent': UA,
+  referer: 'https://data.10jqka.com.cn/datacenterph/limitup/limtupInfo.html',
+  accept: '*/*',
+}
+const HEADERS_XGB = { 'user-agent': UA, accept: '*/*' }
+const HEADERS_TX = { 'user-agent': UA, accept: '*/*' }
+
+/** Ladder levels; `b7` aggregates six boards and above. */
+const LEVELS = [
+  { key: 'b1', label: '首板', level: 0 },
+  { key: 'b2', label: '二板', level: 2 },
+  { key: 'b3', label: '三板', level: 3 },
+  { key: 'b4', label: '四板', level: 4 },
+  { key: 'b5', label: '五板', level: 5 },
+  { key: 'b6', label: '六板', level: 6 },
+  { key: 'b7', label: '七板+', level: 7 },
+]
+
+/** Defaults merged under the Loader row's `config`. */
+const DEFAULTS = {
+  autoRefreshSec: 3,
+  includeBJ: true,
+  tabs: ['b1', 'b2', 'b3', 'b4', 'b5', 'b6', 'b7'],
+  ladderCacheMs: 2500,
+  timelineCacheMs: 10000,
+  reasonRefreshSec: 60,
+  httpTimeoutMs: 8000,
+  maxReasonLength: 160,
+  proxy: '',
+}
+
+/** Services this bundle needs before it activates. */
+export const inject = ['webServer']
+
+/** Module-level caches: one Host process, one user. */
+const calendarCache = { at: 0, dates: [] }
+const reasonCache = { at: 0, key: '', map: new Map() }
+const ladderCache = { at: 0, data: undefined }
+const timelineCache = new Map()
+let ladderInflight
+/** Eastmoney's trends endpoint is skipped for a while after a socket reset. */
+let emTimelineBlockedUntil = 0
+
+/**
+ * Register the plugin routes.
+ * @param ctx - the plugin context.
+ * @param config - the Loader row config, merged over {@link DEFAULTS}.
+ */
+export function apply(ctx, config) {
+  const settings = resolveConfig(config)
+  const handlers = {
+    ladder: (body) => ladderOf(settings, body),
+    timeline: (body) => timelineOf(settings, body),
+    meta: () => metaOf(settings),
+  }
+  for (const [action, run] of Object.entries(handlers)) {
+    ctx.effect(
+      () => ctx.webServer.register({
+        kind: 'exact',
+        path: `${ROUTE_PREFIX}/${action}`,
+        handler: (request, response) => serve(ctx, action, run, request, response),
+      }),
+      `dsh-zt-ladder: ${action} route`,
+    )
+  }
+}
+
+/** Run one request: guard, parse, dispatch, reply. */
+async function serve(ctx, action, run, request, response) {
+  try {
+    if (request.method !== 'POST') {
+      return writeJson(response, 405, { ok: false, error: 'method-not-allowed' })
+    }
+    if (!isTrustedRequest(ctx, request)) {
+      return writeJson(response, 403, { ok: false, error: 'forbidden' })
+    }
+    if (!String(request.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')) {
+      return writeJson(response, 415, { ok: false, error: 'unsupported-media-type' })
+    }
+    const body = await readJsonBody(request)
+    if (body === undefined) {
+      return writeJson(response, 400, { ok: false, error: 'invalid-body' })
+    }
+    const payload = await run(body)
+    writeJson(response, 200, payload)
+  } catch (error) {
+    writeJson(response, 500, { ok: false, error: 'internal-error', action, detail: describe(error) })
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Ladder
+// ---------------------------------------------------------------------------
+
+/** Cached, single-flight ladder load. */
+async function ladderOf(settings, body) {
+  const force = body !== null && typeof body === 'object' && body.force === true
+  const now = Date.now()
+  if (!force && ladderCache.data !== undefined && now - ladderCache.at < settings.ladderCacheMs) {
+    return ladderCache.data
+  }
+  if (ladderInflight !== undefined) return ladderInflight
+  ladderInflight = loadLadder(settings).finally(() => {
+    ladderInflight = undefined
+  })
+  return ladderInflight
+}
+
+/** Fetch everything, assemble, patch live quotes for the grey rows. */
+async function loadLadder(settings) {
+  const now = Date.now()
+  const dates = await resolveDates(settings, now)
+  const [todayPoolRaw, prevPoolRaw, zbPoolRaw] = await Promise.all([
+    fetchPool(settings, dates.dataDate),
+    fetchPool(settings, dates.prevDate),
+    fetchZbPool(settings, dates.dataDate),
+  ])
+  const todayPool = filterPools(todayPoolRaw, settings)
+  const prevPool = filterPools(prevPoolRaw, settings)
+  const zbPool = filterPools(zbPoolRaw, settings)
+
+  let reasonMap = new Map()
+  let reasonError
+  try {
+    reasonMap = await reasonMapOf(settings, dates)
+  } catch (error) {
+    reasonError = describe(error)
+  }
+
+  const assembled = assembleLadder({
+    todayPool, prevPool, zbPool, reasonMap, settings,
+    dates, now,
+  })
+
+  const greySecids = assembled.rows
+    .filter((row) => row.state === 'failed' || row.state === 'broken')
+    .map((row) => row.secid)
+  if (greySecids.length > 0) {
+    try {
+      const quotes = await fetchQuotes(settings, greySecids)
+      for (const row of assembled.rows) {
+        const quote = quotes.get(row.code)
+        if (quote !== undefined) {
+          row.price = quote.price
+          row.pct = quote.pct
+        }
+      }
+    } catch {
+      // Grey rows keep `undefined` price/pct; the Client renders an em dash.
+    }
+  }
+
+  const data = {
+    ok: true,
+    tradeDate: formatYmd(dates.dataDate),
+    prevTradeDate: formatYmd(dates.prevDate),
+    fetchedAt: Date.now(),
+    marketOpen: dates.marketOpen,
+    marketStatus: dates.marketStatus,
+    stats: assembled.stats,
+    tabs: assembled.tabs,
+    rows: assembled.rows,
+    autoRefreshSec: settings.autoRefreshSec,
+    timelineRefreshSec: settings.timelineRefreshSec,
+    reasonSources: reasonMap.size,
+    reasonError,
+  }
+  ladderCache.at = Date.now()
+  ladderCache.data = data
+  return data
+}
+
+/**
+ * Pure assembly of the seven tabs from the three pools.
+ * Exported for unit tests.
+ */
+export function assembleLadder({ todayPool, prevPool, zbPool, reasonMap = new Map(), settings = DEFAULTS, dates, now = Date.now() }) {
+  const todayByCode = new Map((todayPool ?? []).map((item) => [String(item.c), item]))
+  const zbByCode = new Map((zbPool ?? []).map((item) => [String(item.c), item]))
+  const rows = []
+  const tabs = []
+  const wanted = new Set(Array.isArray(settings.tabs) && settings.tabs.length > 0 ? settings.tabs : DEFAULTS.tabs)
+
+  const firstBoards = (todayPool ?? []).filter((item) => item.lbc === 1)
+  if (wanted.has('b1')) {
+    tabs.push({ key: 'b1', label: '首板', candidates: firstBoards.length, promoted: firstBoards.length })
+    for (const item of firstBoards) {
+      rows.push(todayRow(item, { tab: 'b1', state: 'sealed', prevLbc: 0, reasonMap, settings }))
+    }
+  }
+
+  for (const meta of LEVELS) {
+    if (meta.key === 'b1' || !wanted.has(meta.key)) continue
+    const isTop = meta.key === 'b7'
+    const candidates = (prevPool ?? []).filter((item) => (isTop ? item.lbc >= 6 : item.lbc === meta.level - 1))
+    let promotedCount = 0
+    const tabRows = []
+    for (const candidate of candidates) {
+      const code = String(candidate.c)
+      const live = todayByCode.get(code)
+      const promoted = live !== undefined && (isTop ? live.lbc >= 7 : live.lbc === meta.level)
+      const broken = zbByCode.get(code)
+      const state = promoted ? 'promoted' : broken !== undefined ? 'broken' : 'failed'
+      if (promoted) promotedCount += 1
+      tabRows.push(promoted
+        ? todayRow(live, { tab: meta.key, state, prevLbc: candidate.lbc, reasonMap, settings })
+        : candidateRow(candidate, { tab: meta.key, state, broken, reasonMap, settings }))
+    }
+    tabs.push({ key: meta.key, label: meta.label, candidates: candidates.length, promoted: promotedCount })
+    rows.push(...sortTabRows(tabRows))
+  }
+
+  if (wanted.has('b1')) {
+    const b1Rows = rows.filter((row) => row.tab === 'b1')
+    for (let i = rows.length - 1; i >= 0; i -= 1) if (rows[i].tab === 'b1') rows.splice(i, 1)
+    rows.unshift(...sortTabRows(b1Rows))
+  }
+
+  const maxBoard = (todayPool ?? []).reduce((max, item) => Math.max(max, Number(item.lbc) || 0), 0)
+  return {
+    tabs,
+    rows,
+    stats: {
+      limitUp: (todayPool ?? []).length,
+      broken: (zbPool ?? []).length,
+      prevLimitUp: (prevPool ?? []).length,
+      maxBoard,
+    },
+  }
+}
+
+/** Today's pool row (sealed or promoted). */
+function todayRow(item, { tab, state, prevLbc, reasonMap, settings }) {
+  const reason = reasonOf(item, reasonMap, settings)
+  return {
+    code: String(item.c),
+    name: item.n,
+    market: item.m,
+    secid: `${item.m}.${item.c}`,
+    tab,
+    state,
+    price: round(item.p / 1000),
+    pct: round(item.zdp),
+    lbc: item.lbc,
+    prevLbc,
+    fbt: shortTime(item.fbt),
+    fbtValue: item.fbt,
+    fund: item.fund,
+    amount: item.amount,
+    turnover: round(item.hs),
+    industry: item.hybk,
+    zttj: item.zttj,
+    reason: reason.text,
+    reasonSource: reason.source,
+    plates: reason.plates,
+  }
+}
+
+/** Yesterday's candidate row; price/pct are filled from the quote pass. */
+function candidateRow(item, { tab, state, broken, reasonMap, settings }) {
+  const reason = reasonOf(item, reasonMap, settings)
+  return {
+    code: String(item.c),
+    name: item.n,
+    market: item.m,
+    secid: `${item.m}.${item.c}`,
+    tab,
+    state,
+    price: undefined,
+    pct: undefined,
+    lbc: 0,
+    prevLbc: item.lbc,
+    fbt: undefined,
+    fbtValue: undefined,
+    fund: undefined,
+    amount: item.amount,
+    turnover: round(item.hs),
+    industry: item.hybk,
+    zttj: item.zttj,
+    prevFbt: shortTime(item.fbt),
+    todayZbc: broken?.zbc,
+    reason: reason.text,
+    reasonSource: reason.source,
+    plates: reason.plates,
+  }
+}
+
+/** Promoted first by seal time, then the rest by today's gain. */
+export function sortTabRows(rows) {
+  const promoted = rows.filter((row) => row.state === 'promoted' || row.state === 'sealed')
+  const rest = rows.filter((row) => row.state !== 'promoted' && row.state !== 'sealed')
+  promoted.sort((a, b) => (a.fbtValue ?? 999999) - (b.fbtValue ?? 999999))
+  rest.sort((a, b) => (b.pct ?? -999) - (a.pct ?? -999))
+  return [...promoted, ...rest]
+}
+
+/** Resolve the reason and plate tags with source fallback. */
+function reasonOf(item, reasonMap, settings) {
+  const hit = reasonMap.get(String(item.c))
+  if (hit !== undefined && typeof hit.text === 'string' && hit.text !== '') {
+    return {
+      text: truncate(hit.text, settings.maxReasonLength),
+      source: hit.source,
+      plates: Array.isArray(hit.plates) ? hit.plates.slice(0, 2) : [],
+    }
+  }
+  return {
+    text: typeof item.hybk === 'string' ? item.hybk : '',
+    source: 'eastmoney-industry',
+    plates: [],
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Reasons: XuanGuBao → 10jqka → Eastmoney industry
+// ---------------------------------------------------------------------------
+
+async function reasonMapOf(settings, dates) {
+  const key = `${dates.dataDate}:${dates.prevDate}`
+  const ttl = Math.max(10, settings.reasonRefreshSec) * 1000
+  if (reasonCache.map.size > 0 && reasonCache.key === key && Date.now() - reasonCache.at < ttl) {
+    return reasonCache.map
+  }
+
+  const [xgb, thsToday, thsPrev] = await Promise.all([
+    fetchXgb(settings).catch(() => []),
+    fetchThs(settings, dates.dataDate).catch(() => []),
+    fetchThs(settings, dates.prevDate).catch(() => []),
+  ])
+
+  const map = new Map()
+  for (const item of [...thsPrev, ...thsToday]) {
+    const code = String(item?.code ?? '')
+    const text = typeof item?.reason_type === 'string' ? item.reason_type.trim() : ''
+    if (code !== '' && text !== '') {
+      map.set(code, { text, source: '10jqka', plates: [] })
+    }
+  }
+  for (const item of xgb) {
+    const code = String(item?.symbol ?? '').split('.')[0]
+    if (code === '') continue
+    const reason = item?.surge_reason
+    const text = typeof reason?.stock_reason === 'string' ? reason.stock_reason.trim() : ''
+    const plates = Array.isArray(reason?.related_plates)
+      ? reason.related_plates
+        .map((plate) => (typeof plate?.plate_name === 'string' ? plate.plate_name.trim() : ''))
+        .filter((name) => name !== '')
+        .slice(0, 2)
+      : []
+    if (text !== '') map.set(code, { text, source: 'xuangubao', plates })
+    else if (plates.length > 0) map.set(code, { text: plates.join(' / '), source: 'xuangubao', plates })
+  }
+
+  reasonCache.at = Date.now()
+  reasonCache.key = key
+  reasonCache.map = map
+  return map
+}
+
+async function fetchXgb(settings) {
+  const url = 'https://flash-api.xuangubao.cn/api/pool/detail?pool_name=limit_up'
+  const json = await getJson(url, HEADERS_XGB, settings.httpTimeoutMs)
+  return Array.isArray(json?.data) ? json.data : []
+}
+
+async function fetchThs(settings, date) {
+  const fields = '199112,10,9001,330323,330324,330325,9002,330329,133971,133970,1968584,3475914,9003,9004,330339'
+  const url = `https://data.10jqka.com.cn/dataapi/limit_up/limit_up_pool?page=1&limit=200&field=${fields}&filter=HS,GEM2STAR&order_field=330324&order_type=0&date=${date}`
+  const json = await getJson(url, HEADERS_THS, settings.httpTimeoutMs)
+  if (json?.status_code !== 0) return []
+  return Array.isArray(json?.data?.info) ? json.data.info : []
+}
+
+// ---------------------------------------------------------------------------
+// Trading calendar and dates
+// ---------------------------------------------------------------------------
+
+/** One trading day as `YYYYMMDD`, resolved from the index daily bars. */
+async function resolveDates(settings, now) {
+  const calendar = await tradingCalendar(settings)
+  const parts = shanghaiParts(now)
+  const today = parts.ymd
+  const last = calendar[calendar.length - 1]
+  let dataDate
+  let prevDate
+  if (last === today) {
+    dataDate = today
+    prevDate = calendar[calendar.length - 2]
+  } else if (parts.weekday && parts.minutes >= 565 && today > last) {
+    // The calendar may lag behind the open; a non-empty session pool proves today trades.
+    const probe = await fetchPool(settings, today).catch(() => [])
+    if (probe.length > 0) {
+      dataDate = today
+      prevDate = last
+    } else {
+      dataDate = last
+      prevDate = calendar[calendar.length - 2]
+    }
+  } else {
+    dataDate = last
+    prevDate = calendar[calendar.length - 2]
+  }
+  if (typeof dataDate !== 'string' || typeof prevDate !== 'string') {
+    throw new Error('trading calendar unavailable')
+  }
+  const marketStatus = statusOf(parts, dataDate, today)
+  return {
+    dataDate,
+    prevDate,
+    todayDate: today,
+    marketStatus,
+    marketOpen: marketStatus === 'open',
+    minutes: parts.minutes,
+  }
+}
+
+function statusOf(parts, dataDate, today) {
+  if (!parts.weekday) return 'closed'
+  if (dataDate !== today) return 'closed'
+  if (parts.minutes < 555) return 'preopen'
+  if (parts.minutes <= 905) return 'open'
+  return 'closed'
+}
+
+async function tradingCalendar(settings) {
+  const now = Date.now()
+  if (calendarCache.dates.length > 0 && now - calendarCache.at < 10 * 60 * 1000) {
+    return calendarCache.dates
+  }
+  let dates = []
+  try {
+    dates = await tencentCalendar(settings)
+  } catch {
+    dates = []
+  }
+  if (dates.length === 0) {
+    dates = await eastmoneyCalendar(settings)
+  }
+  if (dates.length === 0) throw new Error('cannot resolve trading days')
+  dates.sort()
+  calendarCache.at = now
+  calendarCache.dates = dates
+  return dates
+}
+
+async function tencentCalendar(settings) {
+  const url = 'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=sh000001,day,,,12,qfq'
+  const json = await getJson(url, HEADERS_TX, settings.httpTimeoutMs)
+  const rows = json?.data?.sh000001?.day
+  if (!Array.isArray(rows)) return []
+  return rows
+    .map((row) => String(row?.[0] ?? '').replaceAll('-', ''))
+    .filter((date) => /^\d{8}$/.test(date))
+}
+
+async function eastmoneyCalendar(settings) {
+  const url = `https://push2his.eastmoney.com/api/qt/stock/kline/get?fields1=f1%2Cf2%2Cf3%2Cf4%2Cf5%2Cf6&fields2=f51%2Cf52%2Cf53&klt=101&fqt=1&secid=1.000001&beg=20260101&end=20500101&lmt=30&ut=${EM_UT}`
+  const json = await getJson(url, HEADERS_EM, settings.httpTimeoutMs)
+  const klines = json?.data?.klines
+  if (!Array.isArray(klines)) return []
+  return klines
+    .map((line) => String(line).split(',')[0].replaceAll('-', ''))
+    .filter((date) => /^\d{8}$/.test(date))
+}
+
+function shanghaiParts(now) {
+  const formatter = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+    weekday: 'short',
+  })
+  const parts = {}
+  for (const part of formatter.formatToParts(new Date(now))) parts[part.type] = part.value
+  const weekday = parts.weekday !== 'Sat' && parts.weekday !== 'Sun'
+  return {
+    ymd: `${parts.year}${parts.month}${parts.day}`,
+    weekday,
+    minutes: Number(parts.hour) * 60 + Number(parts.minute),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Pool / quote / timeline fetchers
+// ---------------------------------------------------------------------------
+
+/** Full limit-up pool for one trade date. */
+async function fetchPool(settings, date) {
+  const url = `https://push2ex.eastmoney.com/getTopicZTPool?ut=${EM_UT}&dpt=wz.ztzt&Pageindex=0&pagesize=500&sort=fbt%3Aasc&date=${date}`
+  const json = await getJson(url, HEADERS_EM, settings.httpTimeoutMs)
+  return Array.isArray(json?.data?.pool) ? json.data.pool : []
+}
+
+/** Full broken-seal pool for one trade date. */
+async function fetchZbPool(settings, date) {
+  const url = `https://push2ex.eastmoney.com/getTopicZBPool?ut=${EM_UT}&dpt=wz.ztzt&Pageindex=0&pagesize=500&sort=fbt%3Aasc&date=${date}`
+  const json = await getJson(url, HEADERS_EM, settings.httpTimeoutMs)
+  return Array.isArray(json?.data?.pool) ? json.data.pool : []
+}
+
+/** Batch live quotes; 60 ids per request. */
+async function fetchQuotes(settings, secids) {
+  const map = new Map()
+  const unique = [...new Set(secids)]
+  for (let i = 0; i < unique.length; i += 60) {
+    const chunk = unique.slice(i, i + 60)
+    const url = `https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&secids=${chunk.join(',')}&fields=f2,f3,f12,f13,f14&ut=fa5fd1943c7b386f172d6893dbfba10b`
+    const json = await getJson(url, HEADERS_EM, settings.httpTimeoutMs)
+    for (const row of json?.data?.diff ?? []) {
+      if (typeof row?.f2 === 'number' && Number.isFinite(row.f2)) {
+        map.set(String(row.f12), { price: round(row.f2), pct: round(row.f3) })
+      }
+    }
+  }
+  return map
+}
+
+/** One stock's intraday minute line: Eastmoney first, Tencent as fallback. */
+async function fetchTimeline(settings, secid, code) {
+  if (emTimelineBlockedUntil < Date.now()) {
+    try {
+      const data = await fetchEmTimeline(settings, secid)
+      if (data !== undefined) return data
+    } catch {
+      // The Eastmoney trends endpoint occasionally resets connections; fall through.
+      emTimelineBlockedUntil = Date.now() + 5 * 60 * 1000
+    }
+  }
+  return fetchTencentTimeline(settings, code)
+}
+
+/** Eastmoney trends2: close + average + volume per minute. */
+async function fetchEmTimeline(settings, secid) {
+  const url = `https://push2his.eastmoney.com/api/qt/stock/trends2/get?secid=${secid}&fields1=f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13&fields2=f51,f52,f53,f54,f55,f56,f57,f58&iscr=0&ndays=1&ut=${EM_UT}`
+  const json = await getJson(url, HEADERS_EM, Math.min(settings.httpTimeoutMs, 5000))
+  const data = json?.data
+  if (data === null || data === undefined) return undefined
+  const points = (data.trends ?? []).map((line) => {
+    const parts = String(line).split(',')
+    const [time, , close, , , volume, , avg] = parts
+    const hhmm = String(time ?? '').split(' ')[1] ?? ''
+    return [hhmm, Number(close), Number(avg), Number(volume)]
+  })
+  return { code: data.code, name: data.name, preClose: data.preClose, points, source: 'eastmoney' }
+}
+
+/** Tencent minute query: price/volume/amount, average derived from the cumulative amount. */
+async function fetchTencentTimeline(settings, code) {
+  const symbol = tencentSymbol(code)
+  if (symbol === undefined) return undefined
+  const url = `https://web.ifzq.gtimg.cn/appstock/app/minute/query?code=${symbol}`
+  const json = await getJson(url, HEADERS_TX, settings.httpTimeoutMs)
+  const node = json?.data?.[symbol]
+  const rows = node?.data?.data
+  if (!Array.isArray(rows) || rows.length === 0) return undefined
+  const quote = Array.isArray(node?.qt?.[symbol]) ? node.qt[symbol] : []
+  const preClose = Number(quote[4])
+  const points = []
+  let volumeSum = 0
+  let amountSum = 0
+  for (const line of rows) {
+    const parts = String(line).split(' ')
+    const hhmm = String(parts[0] ?? '')
+    const price = Number(parts[1])
+    const volume = Number(parts[2])
+    const amount = Number(parts[3])
+    if (!Number.isFinite(price) || hhmm.length < 4) continue
+    volumeSum += Number.isFinite(volume) ? volume : 0
+    amountSum += Number.isFinite(amount) ? amount : 0
+    const avg = volumeSum > 0 ? amountSum / (volumeSum * 100) : price
+    points.push([`${hhmm.slice(0, 2)}:${hhmm.slice(2, 4)}`, price, round(avg, 3), volume])
+  }
+  if (points.length === 0) return undefined
+  return {
+    code,
+    name: typeof quote[1] === 'string' ? quote[1] : undefined,
+    preClose: Number.isFinite(preClose) ? preClose : undefined,
+    points,
+    source: 'tencent',
+  }
+}
+
+/** Eastmoney secid market prefix → Tencent symbol. */
+function tencentSymbol(code) {
+  if (!/^\d{6}$/.test(code)) return undefined
+  if (/^(4|8|920)/.test(code)) return `bj${code}`
+  if (code.startsWith('6')) return `sh${code}`
+  return `sz${code}`
+}
+
+/** Cached timeline load. */
+async function timelineOf(settings, body) {
+  const code = typeof body?.code === 'string' ? body.code : ''
+  const secid = typeof body?.secid === 'string' ? body.secid : ''
+  if (!/^\d{6}$/.test(code) || !/^[01]\.\d{6}$/.test(secid) || secid.slice(2) !== code) {
+    return { ok: false, error: 'invalid-request' }
+  }
+  const now = Date.now()
+  const cached = timelineCache.get(secid)
+  if (cached !== undefined && body.force !== true && now - cached.at < settings.timelineCacheMs) {
+    return cached.data
+  }
+  try {
+    const data = await fetchTimeline(settings, secid, code)
+    if (data === undefined) return { ok: false, error: 'no-data' }
+    const payload = { ok: true, ...data, date: data.date }
+    timelineCache.set(secid, { at: Date.now(), data: payload })
+    return payload
+  } catch (error) {
+    return { ok: false, error: 'upstream', detail: describe(error) }
+  }
+}
+
+/** Dates and source health for the panel footer. */
+async function metaOf(settings) {
+  try {
+    const dates = await resolveDates(settings, Date.now())
+    return {
+      ok: true,
+      tradeDate: formatYmd(dates.dataDate),
+      prevTradeDate: formatYmd(dates.prevDate),
+      marketStatus: dates.marketStatus,
+      autoRefreshSec: settings.autoRefreshSec,
+      timelineRefreshSec: settings.timelineRefreshSec,
+    }
+  } catch (error) {
+    return { ok: false, error: 'calendar', detail: describe(error) }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Wire helpers
+// ---------------------------------------------------------------------------
+
+/** GET JSON with one retry and a hard timeout. */
+async function getJson(url, headers, timeoutMs) {
+  let lastError
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const response = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs || DEFAULTS.httpTimeoutMs) })
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const text = await response.text()
+      return JSON.parse(text)
+    } catch (error) {
+      lastError = error
+      if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 180))
+    }
+  }
+  throw lastError
+}
+
+/** Merge the row config over the defaults. */
+export function resolveConfig(input) {
+  const raw = input !== null && typeof input === 'object' ? input : {}
+  const settings = { ...DEFAULTS, ...raw }
+  const positive = (value, fallback) => (Number.isFinite(value) && value > 0 ? Math.round(value) : fallback)
+  settings.autoRefreshSec = Number.isFinite(settings.autoRefreshSec) && settings.autoRefreshSec >= 0
+    ? Math.min(300, Math.round(settings.autoRefreshSec))
+    : DEFAULTS.autoRefreshSec
+  settings.ladderCacheMs = positive(settings.ladderCacheMs, DEFAULTS.ladderCacheMs)
+  settings.timelineCacheMs = positive(settings.timelineCacheMs, DEFAULTS.timelineCacheMs)
+  settings.reasonRefreshSec = positive(settings.reasonRefreshSec, DEFAULTS.reasonRefreshSec)
+  settings.httpTimeoutMs = positive(settings.httpTimeoutMs, DEFAULTS.httpTimeoutMs)
+  settings.maxReasonLength = positive(settings.maxReasonLength, DEFAULTS.maxReasonLength)
+  if (typeof settings.includeBJ !== 'boolean') settings.includeBJ = DEFAULTS.includeBJ
+  if (!Array.isArray(settings.tabs) || settings.tabs.length === 0) settings.tabs = [...DEFAULTS.tabs]
+  settings.tabs = settings.tabs.filter((key) => typeof key === 'string' && LEVELS.some((meta) => meta.key === key))
+  if (settings.tabs.length === 0) settings.tabs = [...DEFAULTS.tabs]
+  if (typeof settings.proxy !== 'string') settings.proxy = ''
+  return settings
+}
+
+/** Drop BSE codes when the config excludes them. */
+function filterPools(pool, settings) {
+  if (settings.includeBJ) return pool
+  return pool.filter((item) => !/^(4|8|920)/.test(String(item.c)))
+}
+
+/** `92500` → `09:25:00`; missing or zero → undefined. */
+export function shortTime(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return undefined
+  const text = String(Math.trunc(value)).padStart(6, '0')
+  return `${text.slice(0, 2)}:${text.slice(2, 4)}:${text.slice(4, 6)}`
+}
+
+/** `20261127` → `2026-11-27`. */
+export function formatYmd(value) {
+  const text = String(value ?? '')
+  if (!/^\d{8}$/.test(text)) return text
+  return `${text.slice(0, 4)}-${text.slice(4, 6)}-${text.slice(6, 8)}`
+}
+
+/** Trim a reason to the configured length. */
+function truncate(text, max) {
+  const value = typeof text === 'string' ? text : ''
+  return value.length > max ? `${value.slice(0, max)}…` : value
+}
+
+function round(value, digits = 2) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
+  const factor = 10 ** digits
+  return Math.round(value * factor) / factor
+}
+
+/** Whether a request comes from the page this Host serves. */
+function isTrustedRequest(ctx, request) {
+  const site = request.headers['sec-fetch-site']
+  if (typeof site === 'string' && site === 'cross-site') return false
+  const origin = request.headers.origin
+  if (typeof origin !== 'string' || origin === '' || origin === 'null') return true
+  let expected
+  try {
+    expected = ctx.webServer.getOrigin()
+  } catch {
+    return true
+  }
+  return String(origin).replace(/\/+$/, '') === String(expected).replace(/\/+$/, '')
+}
+
+/** Read and parse one bounded JSON body. */
+function readJsonBody(request) {
+  return new Promise((resolvePromise) => {
+    const chunks = []
+    let size = 0
+    let settled = false
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      resolvePromise(value)
+    }
+    request.on('data', (chunk) => {
+      size += chunk.length
+      if (size > MAX_BODY_BYTES) {
+        finish(undefined)
+        request.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    request.on('end', () => {
+      if (size === 0) return finish({})
+      try {
+        finish(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+      } catch {
+        finish(undefined)
+      }
+    })
+    request.on('error', () => finish(undefined))
+  })
+}
+
+/** Write one JSON response. */
+function writeJson(response, status, payload) {
+  if (response.writableEnded) return
+  const body = Buffer.from(JSON.stringify(payload), 'utf8')
+  response.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': body.length,
+    'cache-control': 'no-store',
+  })
+  response.end(body)
+}
+
+function describe(error) {
+  if (error instanceof Error) {
+    const cause = error.cause
+    const causeText = cause instanceof Error ? ` (${cause.code ?? cause.name ?? 'cause'}: ${cause.message})` : ''
+    return `${error.message}${causeText}`
+  }
+  return String(error)
+}
+
+/** Exposed for tests: the level table and defaults. */
+export const __internal = { LEVELS, DEFAULTS }

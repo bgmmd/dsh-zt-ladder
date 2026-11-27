@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Limit-up ladder",
+    "description": "Adds a Limit-up ladder button to the session header: tabs per board level show yesterday's candidates and today's promotion state (promoted / failed in grey / broken in amber), with gain and first-seal-time sorting, per-tab refresh, and a live intraday minute-line popover on hover. Data comes from public quote endpoints; for display only, not investment advice.",
+    "detail": "docs/DETAIL.md"
+  }
+}
