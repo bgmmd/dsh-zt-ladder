@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { assembleLadder, formatYmd, marketStatusOf, parseTencentMinute, resolveConfig, shortTime, sortTabRows, __internal } from '../index.js'
+import { assembleLadder, formatYmd, isAuctionSeal, marketStatusOf, parseTencentMinute, resolveConfig, shortTime, sortTabRows, __internal } from '../index.js'
 
 const settings = resolveConfig({ autoRefreshSec: 3 })
 
@@ -68,6 +68,8 @@ test('assembleLadder maps yesterday candidates to today promotion states', () =>
   assert.equal(b2.length, 3)
   const promoted = b2.find((row) => row.code === '600001')
   assert.equal(promoted.state, 'promoted')
+  assert.equal(promoted.auction, true)
+  assert.equal(rows.find((row) => row.code === '000001').auction, false)
   assert.equal(promoted.prevLbc, 1)
   assert.equal(promoted.fbt, '09:25:00')
   const failed = b2.find((row) => row.code === '600010')
@@ -164,4 +166,13 @@ test('market phase comes from the clock, not from the data date', () => {
   assert.equal(marketStatusOf({ weekday: true, minutes: 905 }), 'open')
   assert.equal(marketStatusOf({ weekday: true, minutes: 906 }), 'closed')
   assert.equal(marketStatusOf({ weekday: false, minutes: 600 }), 'closed')
+})
+
+test('isAuctionSeal marks first seals up to 09:25:59', () => {
+  assert.equal(isAuctionSeal(92500), true)
+  assert.equal(isAuctionSeal(92559), true)
+  assert.equal(isAuctionSeal(92600), false)
+  assert.equal(isAuctionSeal(93000), false)
+  assert.equal(isAuctionSeal(0), false)
+  assert.equal(isAuctionSeal(undefined), false)
 })

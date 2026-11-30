@@ -285,6 +285,7 @@ function todayRow(item, { tab, state, prevLbc, reasonMap, settings }) {
     prevLbc,
     fbt: shortTime(item.fbt),
     fbtValue: item.fbt,
+    auction: isAuctionSeal(item.fbt),
     fund: item.fund,
     amount: item.amount,
     turnover: round(item.hs),
@@ -426,8 +427,9 @@ async function resolveDates(settings, now) {
   if (last === today) {
     dataDate = today
     prevDate = calendar[calendar.length - 2]
-  } else if (parts.weekday && parts.minutes >= 565 && today > last) {
-    // The calendar may lag behind the open; a non-empty session pool proves today trades.
+  } else if (parts.weekday && parts.minutes >= 555 && today > last) {
+    // From the opening call auction on, probe today's pool on every refresh so
+    // the auction result appears as soon as the source publishes it (09:25).
     const probe = await fetchPool(settings, today).catch(() => [])
     if (probe.length > 0) {
       dataDate = today
@@ -882,6 +884,11 @@ export function shortTime(value) {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return undefined
   const text = String(Math.trunc(value)).padStart(6, '0')
   return `${text.slice(0, 2)}:${text.slice(2, 4)}:${text.slice(4, 6)}`
+}
+
+/** Whether a seal happened in the opening call auction (by 09:25:59). */
+export function isAuctionSeal(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 92559
 }
 
 /** `20261127` → `2026-11-27`. */

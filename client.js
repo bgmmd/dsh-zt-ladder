@@ -87,6 +87,8 @@ window.__ModuleLoader__.load({
       'status.promoted': '晋级',
       'status.failed': '未晋级',
       'status.broken': '炸板',
+      'status.auction': '竞价',
+      'status.auctionTip': '集合竞价（09:25 前）封板',
       'board.first': '首板',
       'board.n': '{n}板',
       'code.yesterday': '昨日{n}板',
@@ -163,6 +165,8 @@ window.__ModuleLoader__.load({
       'status.promoted': 'promoted',
       'status.failed': 'failed',
       'status.broken': 'broken',
+      'status.auction': 'auction',
+      'status.auctionTip': 'Sealed in the opening call auction (before 09:25)',
       'board.first': 'first',
       'board.n': '{n}',
       'code.yesterday': '{n} yesterday',
@@ -713,6 +717,9 @@ window.__ModuleLoader__.load({
             : row.state === 'failed'
               ? `<span class="dsh-zt-chip is-failed">${esc(tx(t, 'status.failed'))}</span>`
               : ''
+        const auction = row.auction === true
+          ? `<span class="dsh-zt-chip is-auction" title="${esc(tx(t, 'status.auctionTip'))}">${esc(tx(t, 'status.auction'))}</span>`
+          : ''
         const sub = tab === 'b1'
           ? esc(row.code)
           : `${esc(row.code)} · ${esc(tx(t, 'code.yesterday', { n: row.prevLbc ?? 0 }))}`
@@ -726,7 +733,7 @@ window.__ModuleLoader__.load({
             ? `<span class="dsh-zt-board"><b>${esc(tx(t, 'board.n', { n: row.lbc }))}</b></span>`
             : '<span class="dsh-zt-board">—</span>'
         return `<div class="dsh-zt-grid dsh-zt-row${grey ? ' is-grey' : ''}" data-code="${esc(row.code)}">
-          <div class="dsh-zt-name">${chip}<span class="dsh-zt-name__main"><span class="dsh-zt-name__title">${esc(row.name)}</span><span class="dsh-zt-name__sub num">${sub}</span></span></div>
+          <div class="dsh-zt-name">${chip}${auction}<span class="dsh-zt-name__main"><span class="dsh-zt-name__title">${esc(row.name)}</span><span class="dsh-zt-name__sub num">${sub}</span></span></div>
           <div class="dsh-zt-price num">${row.price === undefined ? '—' : row.price.toFixed(2)}</div>
           <div class="dsh-zt-pct num is-${pctClass(row.pct)}">${pctText(row.pct)}</div>
           ${board}
@@ -842,6 +849,9 @@ window.__ModuleLoader__.load({
         h('span', { className: 'dsh-zt-float__name' }, row.name),
         h('span', { className: 'dsh-zt-float__code num' }, row.code),
         h('span', { className: `dsh-zt-chip ${chipClass}` }, chip),
+        row.auction === true
+          ? h('span', { className: 'dsh-zt-chip is-auction', title: tx(t, 'status.auctionTip') }, tx(t, 'status.auction'))
+          : null,
         h('span', { className: 'dsh-zt-float__spacer' }),
         h('span', { className: `dsh-zt-float__price is-${pctClass(row.pct)}` },
           h('b', { className: 'num' }, row.price === undefined ? '—' : row.price.toFixed(2)),
@@ -1136,6 +1146,11 @@ window.__ModuleLoader__.load({
 .dsh-zt-chip.is-promoted { color: var(--dsw-alias-state-error-primary, #e5484d); background: rgba(229,72,77,.1); }
 .dsh-zt-chip.is-failed { color: var(--dsw-alias-label-secondary, #6b7280); }
 .dsh-zt-chip.is-broken { color: var(--dsw-alias-state-warn-primary, #d97706); background: rgba(217,119,6,.12); }
+.dsh-zt-chip.is-auction {
+  color: var(--dsw-alias-brand-primary, #4d6bfe);
+  background: var(--dsw-alias-bg-layer-2, #eef0f4);
+  border: 1px solid var(--dsw-alias-border-l2, #d4d8df);
+}
 .dsh-zt-price { text-align: right; font-size: 12px; padding-right: 8px; }
 .dsh-zt-pct { text-align: right; font-size: 12px; font-weight: 600; padding-right: 8px; }
 .dsh-zt-pct.is-up { color: var(--dsw-alias-state-error-primary, #e5484d); }
