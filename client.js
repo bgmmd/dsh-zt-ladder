@@ -65,6 +65,10 @@ window.__ModuleLoader__.load({
       'market.open': '盘中',
       'market.closed': '已收盘',
       'market.preopen': '未开盘',
+      'head.previous': '上一交易日',
+      'previous.openHint': '今日 {today} 暂无涨停数据，下面显示上一交易日 {date} 的完整梯队；出现涨停后自动切换。',
+      'previous.preopenHint': '今日 {today} 未开盘，下面先显示上一交易日 {date} 的完整梯队。',
+      'previous.closedHint': '今日 {today} 休市，下面显示上一交易日 {date} 的完整梯队。',
       'empty': '该梯队今日无候选股票',
       'loading': '正在加载连板数据…',
       'error': '数据加载失败，检查网络后重试',
@@ -137,6 +141,10 @@ window.__ModuleLoader__.load({
       'market.open': 'open',
       'market.closed': 'closed',
       'market.preopen': 'pre-open',
+      'head.previous': 'Previous session',
+      'previous.openHint': 'No limit-ups today ({today}) yet; showing the complete previous session ({date}). It switches automatically after the first limit-up.',
+      'previous.preopenHint': 'The market has not opened today ({today}); showing the previous session ({date}) first.',
+      'previous.closedHint': 'The market is closed today ({today}); showing the previous session ({date}).',
       'empty': 'No candidates at this level today',
       'loading': 'Loading the ladder…',
       'error': 'Could not load data. Check the network and retry.',
@@ -185,6 +193,12 @@ window.__ModuleLoader__.load({
         value = key
       }
       return fill(value, params)
+    }
+
+    /** `20261130` → `2026-11-30` for human-facing hints. */
+    function dashDate(value) {
+      const text = String(value ?? '')
+      return /^\d{8}$/.test(text) ? `${text.slice(0, 4)}-${text.slice(4, 6)}-${text.slice(6, 8)}` : text
     }
 
     // -----------------------------------------------------------------------
@@ -454,10 +468,19 @@ window.__ModuleLoader__.load({
       }
 
       const marketLabel = tx(t, `market.${ladder.marketStatus ?? 'closed'}`)
+      const previousHint = ladder.previousSession === true
+        ? tx(t, ladder.marketOpen === true
+          ? 'previous.openHint'
+          : (ladder.marketStatus === 'preopen' ? 'previous.preopenHint' : 'previous.closedHint'), {
+          today: dashDate(ladder.todayDate),
+          date: dashDate(ladder.tradeDate),
+        })
+        : null
 
       return ReactDOM.createPortal(
         h(PanelShell, { t, position, onClose: closePanel, panelRef },
           h(PanelHead, { t, ladder, marketLabel, stats: ladder.stats, onClose: closePanel }),
+          previousHint === null ? null : h('div', { className: 'dsh-zt-prevnotice' }, previousHint),
           h(TabBar, { t, tabs, active: tab, onSelect: (key) => { setTab(key); storeTab(key); setHover(undefined) } }),
           h(Toolbar, {
             t,
@@ -562,6 +585,7 @@ window.__ModuleLoader__.load({
         h('span', { className: 'dsh-zt-head__mark' }, h(FlameIcon, { size: 15 })),
         h('span', { className: 'dsh-zt-head__title' }, tx(t, 'panel.title')),
         h('span', { className: 'dsh-zt-head__date num' }, ladder.tradeDate),
+        ladder.previousSession === true ? h('span', { className: 'dsh-zt-head__prev' }, tx(t, 'head.previous')) : null,
         h('span', { className: `dsh-zt-head__market is-${ladder.marketStatus}` }, marketLabel),
         h('div', { className: 'dsh-zt-head__stats' },
           h(Stat, { label: tx(t, 'stat.limitUp'), value: stats.limitUp, tone: 'up' }),
@@ -1005,6 +1029,20 @@ window.__ModuleLoader__.load({
   color: var(--dsw-alias-label-secondary, #6b7280);
 }
 .dsh-zt-head__market.is-open { color: var(--dsw-alias-state-success-primary, #0d9f74); }
+.dsh-zt-head__prev {
+  font-size: 9.5px; line-height: 1; padding: 4px 6px; border-radius: 5px;
+  color: var(--dsw-alias-state-warn-primary, #d97706);
+  background: rgba(217, 119, 6, .1);
+  border: 1px solid rgba(217, 119, 6, .22);
+  white-space: nowrap;
+}
+.dsh-zt-prevnotice {
+  flex: none; display: flex; align-items: center; gap: 8px;
+  padding: 7px 14px; font-size: 10.5px; line-height: 1.45;
+  color: var(--dsw-alias-state-warn-primary, #d97706);
+  background: rgba(217, 119, 6, .07);
+  border-bottom: 1px solid var(--dsw-alias-border-l1, #e4e6eb);
+}
 .dsh-zt-head__stats { display: flex; align-items: center; gap: 14px; margin-left: 6px; }
 .dsh-zt-stat { display: inline-flex; align-items: baseline; gap: 5px; font-size: 11px; color: var(--dsw-alias-label-secondary, #6b7280); }
 .dsh-zt-stat__value { font-size: 12.5px; font-weight: 650; color: var(--dsw-alias-label-primary, #1d2129); }

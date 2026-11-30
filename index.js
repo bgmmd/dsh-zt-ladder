@@ -192,6 +192,8 @@ async function loadLadder(settings) {
     ok: true,
     tradeDate: formatYmd(dates.dataDate),
     prevTradeDate: formatYmd(dates.prevDate),
+    todayDate: formatYmd(dates.todayDate),
+    previousSession: dates.previousSession === true,
     fetchedAt: Date.now(),
     marketOpen: dates.marketOpen,
     marketStatus: dates.marketStatus,
@@ -441,20 +443,21 @@ async function resolveDates(settings, now) {
   if (typeof dataDate !== 'string' || typeof prevDate !== 'string') {
     throw new Error('trading calendar unavailable')
   }
-  const marketStatus = statusOf(parts, dataDate, today)
+  const marketStatus = marketStatusOf(parts)
   return {
     dataDate,
     prevDate,
     todayDate: today,
+    previousSession: dataDate !== today,
     marketStatus,
     marketOpen: marketStatus === 'open',
     minutes: parts.minutes,
   }
 }
 
-function statusOf(parts, dataDate, today) {
+/** Market phase from the Shanghai clock only; independent of the data date. */
+export function marketStatusOf(parts) {
   if (!parts.weekday) return 'closed'
-  if (dataDate !== today) return 'closed'
   if (parts.minutes < 555) return 'preopen'
   if (parts.minutes <= 905) return 'open'
   return 'closed'
@@ -815,6 +818,8 @@ async function metaOf(settings) {
       ok: true,
       tradeDate: formatYmd(dates.dataDate),
       prevTradeDate: formatYmd(dates.prevDate),
+      todayDate: formatYmd(dates.todayDate),
+      previousSession: dates.previousSession === true,
       marketStatus: dates.marketStatus,
       autoRefreshSec: settings.autoRefreshSec,
       timelineRefreshSec: settings.timelineRefreshSec,
@@ -966,5 +971,5 @@ function describe(error) {
   return String(error)
 }
 
-/** Exposed for tests: the level table and defaults. */
-export const __internal = { LEVELS, DEFAULTS }
+/** Exposed for tests: the level table, defaults and market-phase rule. */
+export const __internal = { LEVELS, DEFAULTS, marketStatusOf }

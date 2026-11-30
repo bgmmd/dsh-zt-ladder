@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { assembleLadder, formatYmd, parseTencentMinute, resolveConfig, shortTime, sortTabRows, __internal } from '../index.js'
+import { assembleLadder, formatYmd, marketStatusOf, parseTencentMinute, resolveConfig, shortTime, sortTabRows, __internal } from '../index.js'
 
 const settings = resolveConfig({ autoRefreshSec: 3 })
 
@@ -156,4 +156,12 @@ test('parseTencentMinute tolerates BSE rows without an amount field', () => {
 test('parseTencentMinute drops after-hours rows', () => {
   const parsed = parseTencentMinute(['1459 10.00 10 10000', '1500 10.10 10 10100', '1508 10.20 10 10200'], [])
   assert.deepEqual(parsed.points.map((point) => point[0]), ['14:59', '15:00'])
+})
+
+test('market phase comes from the clock, not from the data date', () => {
+  assert.equal(marketStatusOf({ weekday: true, minutes: 500 }), 'preopen')
+  assert.equal(marketStatusOf({ weekday: true, minutes: 556 }), 'open')
+  assert.equal(marketStatusOf({ weekday: true, minutes: 905 }), 'open')
+  assert.equal(marketStatusOf({ weekday: true, minutes: 906 }), 'closed')
+  assert.equal(marketStatusOf({ weekday: false, minutes: 600 }), 'closed')
 })
