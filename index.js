@@ -342,7 +342,7 @@ function reasonOf(item, reasonMap, settings) {
     return {
       text: truncate(hit.text, settings.maxReasonLength),
       source: hit.source,
-      plates: Array.isArray(hit.plates) ? hit.plates.slice(0, 2) : [],
+      plates: Array.isArray(hit.plates) ? hit.plates.slice(0, 6) : [],
     }
   }
   return {

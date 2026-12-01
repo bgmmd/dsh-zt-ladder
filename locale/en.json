@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Limit-up ladder",
-    "description": "Adds a Limit-up ladder button to the session header: tabs per board level show yesterday's candidates and today's promotion state (promoted / failed in grey / broken in amber), with gain and first-seal-time sorting, per-tab refresh, and a live intraday minute-line popover on hover with a crosshair readout of the minute, price, average and per-minute volume. Data comes from public quote endpoints; for display only, not investment advice.",
+    "description": "Adds a Limit-up ladder button to the session header: tabs per board level show yesterday's candidates and today's promotion state (promoted / failed in grey / broken in amber), with gain and first-seal-time sorting, per-tab refresh, theme stats and filtering for the first three levels, and a live intraday minute-line popover on hover with a crosshair readout of the minute, price, average and per-minute volume. Data comes from public quote endpoints; for display only, not investment advice.",
     "detail": "docs/DETAIL.md"
   }
 }

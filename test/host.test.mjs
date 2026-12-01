@@ -176,3 +176,14 @@ test('isAuctionSeal marks first seals up to 09:25:59', () => {
   assert.equal(isAuctionSeal(0), false)
   assert.equal(isAuctionSeal(undefined), false)
 })
+
+test('reason rows keep up to six theme tags for statistics', () => {
+  const reasons = new Map([
+    ['600010', { text: 'reason', source: 'test', plates: ['a', 'b', 'c', 'd', 'e', 'f', 'g'] }],
+  ])
+  const { rows } = assembleLadder({
+    todayPool: today, prevPool: prev, zbPool: zb, reasonMap: reasons, settings,
+  })
+  const row = rows.find((item) => item.code === '600010')
+  assert.equal(row.plates.length, 6)
+})

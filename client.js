@@ -54,6 +54,16 @@ window.__ModuleLoader__.load({
       'legend.promoted': '晋级',
       'legend.failed': '未晋级',
       'legend.broken': '炸板',
+      'theme.title': '题材统计',
+      'theme.all': '全部',
+      'theme.search': '搜索题材/原因',
+      'theme.empty': '今日暂无涨停题材',
+      'theme.filter': '题材：{tag} · 涨停 {count} 只',
+      'theme.searchResult': '搜索：{query} · 涨停 {count} 只',
+      'theme.clear': '清除',
+      'theme.noMatch': '该题材下暂无股票',
+      'theme.total': '共 {count} 只',
+      'theme.filterSummary': '筛选 {visible} / 共 {total} 只',
       'sort.pct': '涨跌幅',
       'sort.fbt': '涨停时间',
       'refresh': '刷新',
@@ -132,6 +142,16 @@ window.__ModuleLoader__.load({
       'legend.promoted': 'promoted',
       'legend.failed': 'failed',
       'legend.broken': 'broken',
+      'theme.title': 'Theme stats',
+      'theme.all': 'All',
+      'theme.search': 'Search theme or reason',
+      'theme.empty': 'No limit-up themes today',
+      'theme.filter': 'Theme: {tag} · {count} limit-up',
+      'theme.searchResult': 'Search: {query} · {count} limit-up',
+      'theme.clear': 'Clear',
+      'theme.noMatch': 'No matching stocks',
+      'theme.total': '{count} stocks',
+      'theme.filterSummary': 'Filtered {visible} / {total}',
       'sort.pct': 'Change',
       'sort.fbt': 'Seal time',
       'refresh': 'Refresh',
@@ -327,6 +347,45 @@ window.__ModuleLoader__.load({
     }
     const isPromoted = (row) => row.state === 'promoted' || row.state === 'sealed'
 
+    /** Theme tags of one row: related plates first, industry as the fallback. */
+    function themeTagsOf(row) {
+      const tags = []
+      for (const plate of row.plates ?? []) {
+        const tag = String(plate ?? '').trim()
+        if (tag !== '' && tag !== '其他' && !tags.includes(tag)) tags.push(tag)
+      }
+      if (tags.length === 0) {
+        const industry = String(row.industry ?? '').trim()
+        if (industry !== '' && industry !== '其他') tags.push(industry)
+      }
+      return tags
+    }
+
+    /** Theme heat for one tab: only stocks that are limit-up today are counted. */
+    function themeStatsOf(rows) {
+      const map = new Map()
+      for (const row of rows) {
+        if (!isPromoted(row)) continue
+        for (const tag of themeTagsOf(row)) {
+          const entry = map.get(tag) ?? { tag, count: 0, stocks: [] }
+          entry.count += 1
+          if (entry.stocks.length < 12) entry.stocks.push(row.name)
+          map.set(tag, entry)
+        }
+      }
+      return [...map.values()].sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag, 'zh'))
+    }
+
+    /** Does a row belong to the active theme filter / text query? */
+    function themeMatchesRow(row, filter, query) {
+      if (filter !== undefined && !themeTagsOf(row).includes(filter)) return false
+      if (query !== '') {
+        const haystack = [row.name, row.industry, row.reason, ...(row.plates ?? [])].join(' ').toLowerCase()
+        if (!haystack.includes(query.toLowerCase())) return false
+      }
+      return true
+    }
+
     // -----------------------------------------------------------------------
     // Trigger
     // -----------------------------------------------------------------------
@@ -401,6 +460,8 @@ window.__ModuleLoader__.load({
       const [dir, setDir] = React.useState(-1)
       const [auto, setAuto] = React.useState(true)
       const [hover, setHover] = React.useState(undefined)
+      const [themeFilter, setThemeFilter] = React.useState(undefined)
+      const [themeQuery, setThemeQuery] = React.useState('')
       const hoverTimer = React.useRef(0)
       const failures = React.useRef(0)
       const panelRef = React.useRef(null)
@@ -463,6 +524,27 @@ window.__ModuleLoader__.load({
         if (ladder === undefined) return []
         return sortRows(ladder.rows.filter((row) => row.tab === tab), sort, dir)
       }, [ladder, tab, sort, dir])
+      const showThemeStats = tab === 'b1' || tab === 'b2' || tab === 'b3'
+      const themeStats = React.useMemo(() => (showThemeStats ? themeStatsOf(rows) : []), [rows, showThemeStats])
+      const themeTotal = React.useMemo(() => rows.filter(isPromoted).length, [rows])
+      const visibleRows = React.useMemo(() => {
+        if (!showThemeStats) return rows
+        return rows.filter((row) => themeMatchesRow(row, themeFilter, themeQuery))
+      }, [rows, showThemeStats, themeFilter, themeQuery])
+      const filtering = showThemeStats && (themeFilter !== undefined || themeQuery !== '')
+      const matchedLimitUp = filtering ? visibleRows.filter(isPromoted).length : 0
+      const clearThemeFilter = () => {
+        setThemeFilter(undefined)
+        setThemeQuery('')
+      }
+      const selectTheme = (tag) => {
+        setThemeQuery('')
+        setThemeFilter((current) => (current === tag ? undefined : tag))
+      }
+      const queryTheme = (value) => {
+        setThemeFilter(undefined)
+        setThemeQuery(value)
+      }
 
       if (ladder === undefined) {
         return ReactDOM.createPortal(
@@ -485,7 +567,27 @@ window.__ModuleLoader__.load({
         h(PanelShell, { t, position, onClose: closePanel, panelRef },
           h(PanelHead, { t, ladder, marketLabel, stats: ladder.stats, onClose: closePanel }),
           previousHint === null ? null : h('div', { className: 'dsh-zt-prevnotice' }, previousHint),
-          h(TabBar, { t, tabs, active: tab, onSelect: (key) => { setTab(key); storeTab(key); setHover(undefined) } }),
+          h(TabBar, { t, tabs, active: tab, onSelect: (key) => { setTab(key); storeTab(key); setHover(undefined); clearThemeFilter() } }),
+          showThemeStats
+            ? h(ThemeStats, {
+              t,
+              stats: themeStats,
+              active: themeFilter,
+              query: themeQuery,
+              total: themeTotal,
+              onSelect: selectTheme,
+              onQuery: queryTheme,
+              onClear: clearThemeFilter,
+            })
+            : null,
+          filtering
+            ? h('div', { className: 'dsh-zt-themefilter' },
+              h('span', null, themeFilter !== undefined
+                ? tx(t, 'theme.filter', { tag: themeFilter, count: matchedLimitUp })
+                : tx(t, 'theme.searchResult', { query: themeQuery, count: matchedLimitUp })),
+              h('span', { className: 'dsh-zt-themefilter__cand' }, tx(t, 'theme.total', { count: visibleRows.length })),
+              h('button', { type: 'button', className: 'dsh-zt-themefilter__clear', onClick: clearThemeFilter }, tx(t, 'theme.clear')))
+            : null,
           h(Toolbar, {
             t,
             tab: activeTab,
@@ -494,6 +596,9 @@ window.__ModuleLoader__.load({
             auto,
             autoSec,
             marketOpen,
+            filtering,
+            visibleCount: visibleRows.length,
+            totalCount: rows.length,
             loading: dataSnapshot.loading,
             onSortPct: () => {
               if (sort === 'pct') setDir(dir === -1 ? 1 : -1)
@@ -525,7 +630,9 @@ window.__ModuleLoader__.load({
             h('span', null, tx(t, 'col.reason')),
             h('span', null, tx(t, 'col.fbt')),
             h('span', { className: 'r' }, tx(t, 'col.fund'))),
-          h('div', { className: 'dsh-zt-rows', dangerouslySetInnerHTML: { __html: rowsHtml(rows, t, tab) } })),
+          visibleRows.length === 0
+            ? h('div', { className: 'dsh-zt-emptyfilter' }, tx(t, 'theme.noMatch'))
+            : h('div', { className: 'dsh-zt-rows', dangerouslySetInnerHTML: { __html: rowsHtml(visibleRows, t, tab) } })),
           h('footer', { className: 'dsh-zt-foot' },
             h('span', { className: 'dsh-zt-foot__dot' }),
             h('span', { className: 'dsh-zt-foot__text' }, `${tx(t, 'foot.sources')} · ${ladder.tradeDate} ${marketLabel}`)),
@@ -561,6 +668,38 @@ window.__ModuleLoader__.load({
         if (next instanceof Element && next.closest('.dsh-zt-float') !== null) return
         setHover(undefined)
       }
+    }
+
+    /** Theme heat strip above the table for the first three tabs. */
+    function ThemeStats({ t, stats, active, query, total, onSelect, onQuery, onClear }) {
+      const visible = query === ''
+        ? stats
+        : stats.filter((item) => item.tag.toLowerCase().includes(query.toLowerCase()))
+      return h('div', { className: 'dsh-zt-themes' },
+        h('span', { className: 'dsh-zt-themes__label' }, tx(t, 'theme.title')),
+        h('div', { className: 'dsh-zt-themes__chips' },
+          h('button', {
+            type: 'button',
+            className: `dsh-zt-theme${active === undefined && query === '' ? ' is-active' : ''}`,
+            onClick: onClear,
+          }, h('span', null, tx(t, 'theme.all')), h('b', null, String(total))),
+          visible.map((item) => h('button', {
+            key: item.tag,
+            type: 'button',
+            className: `dsh-zt-theme${active === item.tag ? ' is-active' : ''}`,
+            title: item.stocks.join('、'),
+            onClick: () => onSelect(item.tag),
+          }, h('span', null, item.tag), h('b', null, String(item.count)))),
+          visible.length === 0
+            ? h('span', { className: 'dsh-zt-themes__empty' }, query === '' ? tx(t, 'theme.empty') : tx(t, 'theme.noMatch'))
+            : null),
+        h('input', {
+          className: 'dsh-zt-themes__search',
+          value: query,
+          placeholder: tx(t, 'theme.search'),
+          'aria-label': tx(t, 'theme.search'),
+          onChange: (event) => onQuery(event.target.value),
+        }))
     }
 
     /** Panel shell with the anchor geometry. */
@@ -627,15 +766,17 @@ window.__ModuleLoader__.load({
         }))
     }
 
-    function Toolbar({ t, tab, sort, dir, auto, autoSec, marketOpen, loading, onSortPct, onSortFbt, onRefresh, onToggleAuto }) {
+    function Toolbar({ t, tab, sort, dir, auto, autoSec, marketOpen, filtering, visibleCount, totalCount, loading, onSortPct, onSortFbt, onRefresh, onToggleAuto }) {
       const led = tab !== undefined && tab.key !== 'b1'
-      const summary = tab === undefined || tab.key === 'b1'
-        ? tx(t, 'summary.first', { count: tab?.candidates ?? 0 })
-        : tx(t, 'summary.ladder', {
-          promoted: tab.promoted,
-          candidates: tab.candidates,
-          failed: Math.max(0, tab.candidates - tab.promoted),
-        })
+      const summary = filtering === true
+        ? tx(t, 'theme.filterSummary', { visible: visibleCount ?? 0, total: totalCount ?? 0 })
+        : tab === undefined || tab.key === 'b1'
+          ? tx(t, 'summary.first', { count: tab?.candidates ?? 0 })
+          : tx(t, 'summary.ladder', {
+            promoted: tab.promoted,
+            candidates: tab.candidates,
+            failed: Math.max(0, tab.candidates - tab.promoted),
+          })
       return h('div', { className: 'dsh-zt-toolbar' },
         h('div', { className: 'dsh-zt-toolbar__summary' },
           h('span', null, summary),
@@ -1085,6 +1226,52 @@ window.__ModuleLoader__.load({
 .dsh-zt-tab.is-active .dsh-zt-tab__count { color: var(--dsw-alias-state-error-primary, #e5484d); background: rgba(229,72,77,.1); }
 .dsh-zt-tab__count i { font-style: normal; opacity: .6; }
 .dsh-zt-tab__count.is-zero { opacity: .55; }
+
+.dsh-zt-themes {
+  display: flex; align-items: center; gap: 8px; padding: 5px 14px; flex: none;
+  border-bottom: 1px solid var(--dsw-alias-border-l1, #e4e6eb);
+  background: var(--dsw-alias-bg-layer-1, #fff);
+}
+.dsh-zt-themes__label { font-size: 10.5px; color: var(--dsw-alias-label-secondary, #6b7280); white-space: nowrap; flex: none; }
+.dsh-zt-themes__chips { display: flex; align-items: center; gap: 5px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
+.dsh-zt-themes__empty { font-size: 10.5px; color: var(--dsw-alias-label-secondary, #6b7280); opacity: .75; white-space: nowrap; flex: none; }
+.dsh-zt-theme {
+  display: inline-flex; align-items: center; gap: 4px; flex: none;
+  height: 23px; padding: 0 8px; border-radius: 999px;
+  border: 1px solid var(--dsw-alias-border-l1, #e4e6eb); background: transparent;
+  color: var(--dsw-alias-label-secondary, #6b7280); font: inherit; font-size: 10.5px;
+  white-space: nowrap; cursor: pointer;
+}
+.dsh-zt-theme b { font-size: 10px; font-weight: 650; color: var(--dsw-alias-label-primary, #1d2129); }
+.dsh-zt-theme:hover { background: var(--dsw-alias-bg-layer-2, #eef0f4); color: var(--dsw-alias-label-primary, #1d2129); }
+.dsh-zt-theme.is-active {
+  background: rgba(229, 72, 77, .1);
+  border-color: var(--dsw-alias-state-error-primary, #e5484d);
+  color: var(--dsw-alias-state-error-primary, #e5484d);
+}
+.dsh-zt-theme.is-active b { color: var(--dsw-alias-state-error-primary, #e5484d); }
+.dsh-zt-themes__search {
+  width: 132px; height: 24px; padding: 0 8px; flex: none;
+  border: 1px solid var(--dsw-alias-border-l1, #e4e6eb); border-radius: 6px;
+  background: var(--dsw-alias-bg-layer-1, #fff); color: var(--dsw-alias-label-primary, #1d2129);
+  font: inherit; font-size: 10.5px; outline: none;
+}
+.dsh-zt-themes__search::placeholder { color: var(--dsw-alias-label-secondary, #6b7280); opacity: .75; }
+.dsh-zt-themes__search:focus { border-color: var(--dsw-alias-brand-primary, #4d6bfe); }
+.dsh-zt-themefilter {
+  display: flex; align-items: center; gap: 8px; flex: none;
+  padding: 5px 14px; font-size: 10.5px; color: var(--dsw-alias-label-secondary, #6b7280);
+  background: rgba(229, 72, 77, .05);
+  border-bottom: 1px solid var(--dsw-alias-border-l1, #e4e6eb);
+}
+.dsh-zt-themefilter__cand { opacity: .8; }
+.dsh-zt-themefilter__clear {
+  margin-left: auto; height: 20px; padding: 0 8px;
+  border: 1px solid var(--dsw-alias-border-l2, #d4d8df); border-radius: 5px;
+  background: transparent; color: var(--dsw-alias-label-primary, #1d2129);
+  font: inherit; font-size: 10px; cursor: pointer;
+}
+.dsh-zt-emptyfilter { padding: 28px 14px; text-align: center; color: var(--dsw-alias-label-secondary, #6b7280); font-size: 11.5px; }
 
 .dsh-zt-toolbar {
   display: flex; align-items: center; gap: 8px; padding: 7px 14px; flex: none;
