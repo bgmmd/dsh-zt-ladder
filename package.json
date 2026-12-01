@@ -1,6 +1,6 @@
 {
   "name": "dsh-zt-ladder",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A-share consecutive limit-up ladder in the DSH session header: yesterday's candidates for every board level, today's promotion state (promoted / failed / broken), sortable, refreshable, with an intraday minute-line popover.",
   "type": "module",
   "private": true,

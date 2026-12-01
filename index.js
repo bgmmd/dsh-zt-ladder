@@ -90,6 +90,8 @@ export function apply(ctx, config) {
     ladder: (body) => ladderOf(settings, body),
     timeline: (body) => timelineOf(settings, body),
     meta: () => metaOf(settings),
+    search: (body) => searchOf(settings, body),
+    watch: (body) => watchOf(settings, body),
   }
   for (const [action, run] of Object.entries(handlers)) {
     ctx.effect(
@@ -562,11 +564,73 @@ async function fetchQuotes(settings, secids) {
     const json = await getJson(url, HEADERS_EM, settings.httpTimeoutMs)
     for (const row of json?.data?.diff ?? []) {
       if (typeof row?.f2 === 'number' && Number.isFinite(row.f2)) {
-        map.set(String(row.f12), { price: round(row.f2), pct: round(row.f3) })
+        map.set(String(row.f12), {
+          price: round(row.f2),
+          pct: round(row.f3),
+          name: typeof row.f14 === 'string' ? row.f14 : undefined,
+        })
       }
     }
   }
   return map
+}
+
+/**
+ * Eastmoney symbol search, used by the watchlist add box. Free-text input
+ * (code, name or pinyin) is resolved to A-share `{ code, name, secid }` rows.
+ */
+async function searchStocks(settings, query) {
+  const text = String(query ?? '').trim()
+  if (text === '' || text.length > 40) return []
+  const url = `https://searchapi.eastmoney.com/api/suggest/get?input=${encodeURIComponent(text)}&type=14&token=D43BF722C8E33BDC906FB84D85E326E8&count=10`
+  const json = await getJson(url, HEADERS_EM, settings.httpTimeoutMs)
+  const rows = json?.QuotationCodeTable?.Data
+  if (!Array.isArray(rows)) return []
+  const results = []
+  for (const item of rows) {
+    const code = String(item?.Code ?? '')
+    const secid = String(item?.QuoteID ?? '')
+    if (!/^\d{6}$/.test(code) || !/^\d\.\d{6}$/.test(secid)) continue
+    if (String(item?.Classify ?? '') !== 'AStock') continue
+    if (results.some((entry) => entry.code === code && entry.secid === secid)) continue
+    results.push({ code, name: String(item?.Name ?? ''), secid })
+    if (results.length >= 8) break
+  }
+  return results
+}
+
+async function searchOf(settings, body) {
+  try {
+    return { ok: true, results: await searchStocks(settings, body?.query) }
+  } catch (error) {
+    return { ok: false, error: 'search', detail: describe(error) }
+  }
+}
+
+/** Batch quotes for the watchlist; names fill in after a direct code add. */
+async function watchOf(settings, body) {
+  const raw = Array.isArray(body?.secids) ? body.secids : []
+  const secids = [...new Set(raw.map((value) => String(value)))]
+    .filter((value) => /^\d\.\d{6}$/.test(value))
+    .slice(0, 80)
+  if (secids.length === 0) return { ok: true, quotes: [] }
+  try {
+    const map = await fetchQuotes(settings, secids)
+    const quotes = secids.map((secid) => {
+      const code = secid.slice(2)
+      const hit = map.get(code)
+      return {
+        code,
+        secid,
+        name: hit?.name,
+        price: hit?.price,
+        pct: hit?.pct,
+      }
+    })
+    return { ok: true, quotes }
+  } catch (error) {
+    return { ok: false, error: 'quotes', detail: describe(error) }
+  }
 }
 
 /**

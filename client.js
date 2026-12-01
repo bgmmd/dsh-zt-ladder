@@ -23,6 +23,8 @@ window.__ModuleLoader__.load({
     const FLOAT_WIDTH = 300
     const FLOAT_HEIGHT = 256
     const HOVER_DELAY_MS = 160
+    const WATCH_KEY = `${PACKAGE}:watchlist`
+    const WATCH_REFRESH_MS = 3000
 
     const zh = {
       'trigger': '连板天梯',
@@ -41,6 +43,16 @@ window.__ModuleLoader__.load({
       'tab.b5': '五板',
       'tab.b6': '六板',
       'tab.b7': '七板+',
+      'tab.watch': '自选',
+      'watch.placeholder': '输入代码/名称添加自选',
+      'watch.add': '添加',
+      'watch.empty': '暂无自选股票，输入代码或名称添加',
+      'watch.remove': '删除自选',
+      'watch.noResult': '未找到匹配股票',
+      'watch.name': '名称',
+      'watch.stock': '名称 / 代码',
+      'watch.price': '现价',
+      'watch.pct': '涨跌幅',
       'tabs.aria': '连板梯队',
       'col.name': '名称 / 代码',
       'col.price': '价格',
@@ -129,6 +141,16 @@ window.__ModuleLoader__.load({
       'tab.b5': '5th',
       'tab.b6': '6th',
       'tab.b7': '7th+',
+      'tab.watch': 'Watchlist',
+      'watch.placeholder': 'Add by code or name',
+      'watch.add': 'Add',
+      'watch.empty': 'No watchlist stocks yet. Add one by code or name.',
+      'watch.remove': 'Remove from watchlist',
+      'watch.noResult': 'No matching stock',
+      'watch.name': 'Name',
+      'watch.stock': 'Name / code',
+      'watch.price': 'Price',
+      'watch.pct': 'Change',
       'tabs.aria': 'Limit-up ladder',
       'col.name': 'Name / code',
       'col.price': 'Price',
@@ -462,6 +484,10 @@ window.__ModuleLoader__.load({
       const [hover, setHover] = React.useState(undefined)
       const [themeFilter, setThemeFilter] = React.useState(undefined)
       const [themeQuery, setThemeQuery] = React.useState('')
+      const [watch, setWatch] = React.useState(readWatchlist)
+      const [watchQuotes, setWatchQuotes] = React.useState({})
+      const [watchQuery, setWatchQuery] = React.useState('')
+      const [watchResults, setWatchResults] = React.useState([])
       const hoverTimer = React.useRef(0)
       const failures = React.useRef(0)
       const panelRef = React.useRef(null)
@@ -507,6 +533,78 @@ window.__ModuleLoader__.load({
 
       React.useEffect(() => () => window.clearTimeout(hoverTimer.current), [])
 
+      React.useEffect(() => {
+        storeWatchlist(watch)
+      }, [watch])
+
+      React.useEffect(() => {
+        if (tab !== 'watch') {
+          setWatchResults([])
+          return undefined
+        }
+        const query = watchQuery.trim()
+        if (query === '') {
+          setWatchResults([])
+          return undefined
+        }
+        let cancelled = false
+        const timer = window.setTimeout(async () => {
+          try {
+            const result = await post('search', { query })
+            if (cancelled || result?.ok !== true) return
+            setWatchResults((result.results ?? []).filter((item) => !watch.some((entry) => entry.code === item.code)))
+          } catch {
+            if (!cancelled) setWatchResults([])
+          }
+        }, 220)
+        return () => {
+          cancelled = true
+          window.clearTimeout(timer)
+        }
+      }, [tab, watch, watchQuery])
+
+      React.useEffect(() => {
+        if (tab !== 'watch' || watch.length === 0) {
+          setWatchQuotes({})
+          return undefined
+        }
+        let cancelled = false
+        const load = async () => {
+          try {
+            const result = await post('watch', { secids: watch.map((entry) => entry.secid) })
+            if (cancelled || result?.ok !== true) return
+            const next = {}
+            for (const quote of result.quotes ?? []) next[quote.code] = quote
+            setWatchQuotes(next)
+          } catch {
+            // Keep the previous quotes; the next tick retries.
+          }
+        }
+        void load()
+        const timer = window.setInterval(() => {
+          if (document.visibilityState === 'visible') void load()
+        }, WATCH_REFRESH_MS)
+        return () => {
+          cancelled = true
+          window.clearInterval(timer)
+        }
+      }, [tab, watch])
+
+      React.useEffect(() => {
+        setWatch((current) => {
+          let changed = false
+          const next = current.map((entry) => {
+            const quote = watchQuotes[entry.code]
+            if (entry.name === '' && typeof quote?.name === 'string' && quote.name !== '') {
+              changed = true
+              return { ...entry, name: quote.name }
+            }
+            return entry
+          })
+          return changed ? next : current
+        })
+      }, [watchQuotes])
+
       const position = React.useMemo(() => {
         const anchor = props.anchor
         const viewport = window.innerWidth
@@ -545,6 +643,44 @@ window.__ModuleLoader__.load({
         setThemeFilter(undefined)
         setThemeQuery(value)
       }
+      const displayTabs = [...tabs, { key: 'watch', count: watch.length }]
+
+      function addWatch(item) {
+        const code = String(item?.code ?? '')
+        if (!/^\d{6}$/.test(code)) return
+        const name = typeof item?.name === 'string' ? item.name : ''
+        const secid = typeof item?.secid === 'string' && /^\d\.\d{6}$/.test(item.secid)
+          ? item.secid
+          : secidForCode(code)
+        setWatch((current) => (current.some((entry) => entry.code === code)
+          ? current
+          : [...current, { code, name, secid }]))
+        setWatchQuery('')
+        setWatchResults([])
+      }
+      function removeWatch(code) {
+        setWatch((current) => current.filter((entry) => entry.code !== code))
+      }
+      async function submitWatchQuery() {
+        const query = watchQuery.trim()
+        if (query === '') return
+        let first = watchResults[0]
+        if (first === undefined && !/^\d{6}$/.test(query)) {
+          try {
+            const result = await post('search', { query })
+            if (result?.ok === true) {
+              first = (result.results ?? []).find((item) => !watch.some((entry) => entry.code === item.code))
+            }
+          } catch {
+            // The input stays so the user can retry.
+          }
+        }
+        if (first !== undefined) {
+          addWatch(first)
+          return
+        }
+        if (/^\d{6}$/.test(query)) addWatch({ code: query })
+      }
 
       if (ladder === undefined) {
         return ReactDOM.createPortal(
@@ -563,76 +699,91 @@ window.__ModuleLoader__.load({
         })
         : null
 
+      const watchView = h(WatchView, {
+        t,
+        watch,
+        quotes: watchQuotes,
+        query: watchQuery,
+        results: watchResults,
+        onQuery: setWatchQuery,
+        onAdd: addWatch,
+        onRemove: removeWatch,
+        onSubmit: submitWatchQuery,
+      })
+
       return ReactDOM.createPortal(
         h(PanelShell, { t, position, onClose: closePanel, panelRef },
           h(PanelHead, { t, ladder, marketLabel, stats: ladder.stats, onClose: closePanel }),
           previousHint === null ? null : h('div', { className: 'dsh-zt-prevnotice' }, previousHint),
-          h(TabBar, { t, tabs, active: tab, onSelect: (key) => { setTab(key); storeTab(key); setHover(undefined); clearThemeFilter() } }),
-          showThemeStats
-            ? h(ThemeStats, {
-              t,
-              stats: themeStats,
-              active: themeFilter,
-              query: themeQuery,
-              total: themeTotal,
-              onSelect: selectTheme,
-              onQuery: queryTheme,
-              onClear: clearThemeFilter,
-            })
-            : null,
-          filtering
-            ? h('div', { className: 'dsh-zt-themefilter' },
-              h('span', null, themeFilter !== undefined
-                ? tx(t, 'theme.filter', { tag: themeFilter, count: matchedLimitUp })
-                : tx(t, 'theme.searchResult', { query: themeQuery, count: matchedLimitUp })),
-              h('span', { className: 'dsh-zt-themefilter__cand' }, tx(t, 'theme.total', { count: visibleRows.length })),
-              h('button', { type: 'button', className: 'dsh-zt-themefilter__clear', onClick: clearThemeFilter }, tx(t, 'theme.clear')))
-            : null,
-          h(Toolbar, {
-            t,
-            tab: activeTab,
-            sort,
-            dir,
-            auto,
-            autoSec,
-            marketOpen,
-            filtering,
-            visibleCount: visibleRows.length,
-            totalCount: rows.length,
-            loading: dataSnapshot.loading,
-            onSortPct: () => {
-              if (sort === 'pct') setDir(dir === -1 ? 1 : -1)
-              else { setSort('pct'); setDir(-1) }
-            },
-            onSortFbt: () => { setSort('fbt'); setDir(-1) },
-            onRefresh: () => { failures.current = 0; void loadLadder(true, false) },
-            onToggleAuto: () => setAuto((value) => !value),
-          }),
-          dataSnapshot.error !== undefined
-            ? h('div', { className: 'dsh-zt-notice' },
-              h('span', null, tx(t, 'error')),
-              h('button', {
-                type: 'button',
-                className: 'dsh-zt-notice__retry',
-                onClick: () => { failures.current = 0; void loadLadder(true, false) },
-              }, tx(t, 'retry')))
-            : null,
-          h('div', {
-            className: 'dsh-zt-body',
-            onMouseOver: onRowHover,
-            onMouseLeave: onRowLeave,
-          },
-          h('div', { className: 'dsh-zt-grid dsh-zt-thead' },
-            h('span', null, tx(t, 'col.name')),
-            h('span', { className: 'r' }, tx(t, 'col.price')),
-            h('span', { className: 'r' }, tx(t, 'col.pct')),
-            h('span', null, tx(t, 'col.board')),
-            h('span', null, tx(t, 'col.reason')),
-            h('span', null, tx(t, 'col.fbt')),
-            h('span', { className: 'r' }, tx(t, 'col.fund'))),
-          visibleRows.length === 0
-            ? h('div', { className: 'dsh-zt-emptyfilter' }, tx(t, 'theme.noMatch'))
-            : h('div', { className: 'dsh-zt-rows', dangerouslySetInnerHTML: { __html: rowsHtml(visibleRows, t, tab) } })),
+          h(TabBar, { t, tabs: displayTabs, active: tab, onSelect: (key) => { setTab(key); storeTab(key); setHover(undefined); clearThemeFilter() } }),
+          tab === 'watch'
+            ? watchView
+            : h(React.Fragment, null,
+              showThemeStats
+                ? h(ThemeStats, {
+                  t,
+                  stats: themeStats,
+                  active: themeFilter,
+                  query: themeQuery,
+                  total: themeTotal,
+                  onSelect: selectTheme,
+                  onQuery: queryTheme,
+                  onClear: clearThemeFilter,
+                })
+                : null,
+              filtering
+                ? h('div', { className: 'dsh-zt-themefilter' },
+                  h('span', null, themeFilter !== undefined
+                    ? tx(t, 'theme.filter', { tag: themeFilter, count: matchedLimitUp })
+                    : tx(t, 'theme.searchResult', { query: themeQuery, count: matchedLimitUp })),
+                  h('span', { className: 'dsh-zt-themefilter__cand' }, tx(t, 'theme.total', { count: visibleRows.length })),
+                  h('button', { type: 'button', className: 'dsh-zt-themefilter__clear', onClick: clearThemeFilter }, tx(t, 'theme.clear')))
+                : null,
+              h(Toolbar, {
+                t,
+                tab: activeTab,
+                sort,
+                dir,
+                auto,
+                autoSec,
+                marketOpen,
+                filtering,
+                visibleCount: visibleRows.length,
+                totalCount: rows.length,
+                loading: dataSnapshot.loading,
+                onSortPct: () => {
+                  if (sort === 'pct') setDir(dir === -1 ? 1 : -1)
+                  else { setSort('pct'); setDir(-1) }
+                },
+                onSortFbt: () => { setSort('fbt'); setDir(-1) },
+                onRefresh: () => { failures.current = 0; void loadLadder(true, false) },
+                onToggleAuto: () => setAuto((value) => !value),
+              }),
+              dataSnapshot.error !== undefined
+                ? h('div', { className: 'dsh-zt-notice' },
+                  h('span', null, tx(t, 'error')),
+                  h('button', {
+                    type: 'button',
+                    className: 'dsh-zt-notice__retry',
+                    onClick: () => { failures.current = 0; void loadLadder(true, false) },
+                  }, tx(t, 'retry')))
+                : null,
+              h('div', {
+                className: 'dsh-zt-body',
+                onMouseOver: onRowHover,
+                onMouseLeave: onRowLeave,
+              },
+              h('div', { className: 'dsh-zt-grid dsh-zt-thead' },
+                h('span', null, tx(t, 'col.name')),
+                h('span', { className: 'r' }, tx(t, 'col.price')),
+                h('span', { className: 'r' }, tx(t, 'col.pct')),
+                h('span', null, tx(t, 'col.board')),
+                h('span', null, tx(t, 'col.reason')),
+                h('span', null, tx(t, 'col.fbt')),
+                h('span', { className: 'r' }, tx(t, 'col.fund'))),
+              visibleRows.length === 0
+                ? h('div', { className: 'dsh-zt-emptyfilter' }, tx(t, 'theme.noMatch'))
+                : h('div', { className: 'dsh-zt-rows', dangerouslySetInnerHTML: { __html: rowsHtml(visibleRows, t, tab) } }))),
           h('footer', { className: 'dsh-zt-foot' },
             h('span', { className: 'dsh-zt-foot__dot' }),
             h('span', { className: 'dsh-zt-foot__text' }, `${tx(t, 'foot.sources')} · ${ladder.tradeDate} ${marketLabel}`)),
@@ -702,6 +853,66 @@ window.__ModuleLoader__.load({
         }))
     }
 
+    /** Self-maintained watchlist tab; codes and names both resolve through the Host. */
+    function WatchView({ t, watch, quotes, query, results, onQuery, onAdd, onRemove, onSubmit }) {
+      return h('div', { className: 'dsh-zt-watch' },
+        h('div', { className: 'dsh-zt-watch__add' },
+          h('input', {
+            className: 'dsh-zt-watch__input',
+            value: query,
+            placeholder: tx(t, 'watch.placeholder'),
+            'aria-label': tx(t, 'watch.placeholder'),
+            onChange: (event) => onQuery(event.target.value),
+            onKeyDown: (event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                onSubmit()
+              }
+            },
+          }),
+          h('button', { type: 'button', className: 'dsh-zt-watch__button', onClick: onSubmit }, tx(t, 'watch.add'))),
+        results.length > 0
+          ? h('div', { className: 'dsh-zt-watch__suggest' },
+            results.map((item) => h('button', {
+              key: `${item.code}:${item.secid}`,
+              type: 'button',
+              className: 'dsh-zt-watch__suggestion',
+              onClick: () => onAdd(item),
+            },
+            h('span', { className: 'dsh-zt-watch__suggestion-name' }, item.name || item.code),
+            h('span', { className: 'dsh-zt-watch__suggestion-code num' }, item.code))))
+          : null,
+        watch.length === 0
+          ? h('div', { className: 'dsh-zt-emptyfilter' }, tx(t, 'watch.empty'))
+          : h('div', { className: 'dsh-zt-watch__table' },
+            h('div', { className: 'dsh-zt-watch__row dsh-zt-watch__head' },
+              h('span', null, tx(t, 'watch.stock')),
+              h('span', { className: 'r' }, tx(t, 'watch.price')),
+              h('span', { className: 'r' }, tx(t, 'watch.pct')),
+              h('span', null, '')),
+            watch.map((entry) => {
+              const quote = quotes[entry.code]
+              const name = entry.name || quote?.name || '—'
+              const price = typeof quote?.price === 'number' && Number.isFinite(quote.price)
+                ? quote.price.toFixed(2)
+                : '—'
+              return h('div', { key: entry.code, className: 'dsh-zt-watch__row' },
+                h('div', { className: 'dsh-zt-watch__stock' },
+                  h('span', { className: 'dsh-zt-watch__name' }, name),
+                  h('span', { className: 'dsh-zt-watch__code num' }, entry.code),
+                  entry.secid.startsWith('1.') ? h('span', { className: 'dsh-zt-watch__market' }, 'SH') : null),
+                h('span', { className: 'dsh-zt-watch__price num' }, price),
+                h('span', { className: `dsh-zt-watch__pct dsh-zt-pct num is-${pctClass(quote?.pct)}` }, pctText(quote?.pct)),
+                h('button', {
+                  type: 'button',
+                  className: 'dsh-zt-watch__remove',
+                  title: tx(t, 'watch.remove'),
+                  'aria-label': `${tx(t, 'watch.remove')} ${name}`,
+                  onClick: () => onRemove(entry.code),
+                }, '✕'))
+            })))
+    }
+
     /** Panel shell with the anchor geometry. */
     const PanelShell = React.forwardRef(function PanelShell(props, ref) {
       const setRef = (node) => {
@@ -749,7 +960,8 @@ window.__ModuleLoader__.load({
       return h('nav', { className: 'dsh-zt-tabs', role: 'tablist', 'aria-label': tx(t, 'tabs.aria') },
         tabs.map((tab) => {
           const isActive = tab.key === active
-          const zero = tab.key !== 'b1' && tab.promoted === 0
+          const isWatch = tab.key === 'watch'
+          const zero = isWatch ? (tab.count ?? 0) === 0 : tab.key !== 'b1' && tab.promoted === 0
           return h('button', {
             key: tab.key,
             type: 'button',
@@ -758,11 +970,13 @@ window.__ModuleLoader__.load({
             className: `dsh-zt-tab${isActive ? ' is-active' : ''}`,
             onClick: () => onSelect(tab.key),
           },
-          h('span', null, tx(t, `tab.${tab.key}`)),
+          h('span', null, tx(t, isWatch ? 'tab.watch' : `tab.${tab.key}`)),
           h('span', { className: `dsh-zt-tab__count num${zero ? ' is-zero' : ''}` },
-            tab.key === 'b1'
-              ? String(tab.candidates)
-              : h('span', null, String(tab.promoted), h('i', null, `/${tab.candidates}`))))
+            isWatch
+              ? String(tab.count ?? 0)
+              : tab.key === 'b1'
+                ? String(tab.candidates)
+                : h('span', null, String(tab.promoted), h('i', null, `/${tab.candidates}`))))
         }))
     }
 
@@ -1121,13 +1335,47 @@ window.__ModuleLoader__.load({
     function readStoredTab() {
       try {
         const value = window.localStorage?.getItem(`${PACKAGE}:tab`)
-        return typeof value === 'string' && /^b[1-7]$/.test(value) ? value : 'b2'
+        return typeof value === 'string' && /^(b[1-7]|watch)$/.test(value) ? value : 'b2'
       } catch {
         return 'b2'
       }
     }
     function storeTab(key) {
       try { window.localStorage?.setItem(`${PACKAGE}:tab`, key) } catch { /* storage is optional */ }
+    }
+
+    /** Direct-code market guess; the search result's QuoteID is preferred. */
+    function secidForCode(code) {
+      return /^6/.test(String(code)) ? `1.${code}` : `0.${code}`
+    }
+
+    function readWatchlist() {
+      try {
+        const raw = window.localStorage?.getItem(WATCH_KEY)
+        const parsed = raw === null || raw === undefined ? [] : JSON.parse(raw)
+        if (!Array.isArray(parsed)) return []
+        const seen = new Set()
+        const list = []
+        for (const item of parsed) {
+          const code = String(item?.code ?? '')
+          if (!/^\d{6}$/.test(code) || seen.has(code)) continue
+          seen.add(code)
+          list.push({
+            code,
+            name: typeof item?.name === 'string' ? item.name : '',
+            secid: typeof item?.secid === 'string' && /^\d\.\d{6}$/.test(item.secid)
+              ? item.secid
+              : secidForCode(code),
+          })
+          if (list.length >= 80) break
+        }
+        return list
+      } catch {
+        return []
+      }
+    }
+    function storeWatchlist(list) {
+      try { window.localStorage?.setItem(WATCH_KEY, JSON.stringify(list)) } catch { /* storage is optional */ }
     }
 
     // -----------------------------------------------------------------------
@@ -1272,6 +1520,65 @@ window.__ModuleLoader__.load({
   font: inherit; font-size: 10px; cursor: pointer;
 }
 .dsh-zt-emptyfilter { padding: 28px 14px; text-align: center; color: var(--dsw-alias-label-secondary, #6b7280); font-size: 11.5px; }
+
+.dsh-zt-watch { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 10px 14px 0; }
+.dsh-zt-watch__add { display: flex; gap: 8px; flex: none; }
+.dsh-zt-watch__input {
+  flex: 1; height: 30px; padding: 0 10px; outline: none;
+  border: 1px solid var(--dsw-alias-border-l1, #e4e6eb); border-radius: 7px;
+  background: var(--dsw-alias-bg-layer-1, #fff); color: var(--dsw-alias-label-primary, #1d2129);
+  font: inherit; font-size: 11.5px;
+}
+.dsh-zt-watch__input:focus { border-color: var(--dsw-alias-brand-primary, #4d6bfe); }
+.dsh-zt-watch__input::placeholder { color: var(--dsw-alias-label-secondary, #6b7280); opacity: .75; }
+.dsh-zt-watch__button {
+  height: 30px; padding: 0 14px; flex: none;
+  border: 1px solid var(--dsw-alias-brand-primary, #4d6bfe); border-radius: 7px;
+  background: var(--dsw-alias-brand-primary, #4d6bfe); color: #fff;
+  font: inherit; font-size: 11.5px; cursor: pointer;
+}
+.dsh-zt-watch__button:hover { opacity: .9; }
+.dsh-zt-watch__suggest {
+  display: flex; flex-direction: column; gap: 2px; flex: none;
+  max-height: 140px; overflow: auto; padding: 4px;
+  border: 1px solid var(--dsw-alias-border-l1, #e4e6eb); border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-1, #fff);
+}
+.dsh-zt-watch__suggestion {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  height: 28px; padding: 0 8px; border: 0; border-radius: 5px;
+  background: transparent; color: var(--dsw-alias-label-primary, #1d2129);
+  font: inherit; font-size: 11px; cursor: pointer; text-align: left;
+}
+.dsh-zt-watch__suggestion:hover { background: var(--dsw-alias-bg-layer-2, #eef0f4); }
+.dsh-zt-watch__suggestion-code { color: var(--dsw-alias-label-secondary, #6b7280); font-size: 10px; }
+.dsh-zt-watch__table { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; }
+.dsh-zt-watch__row {
+  display: grid; grid-template-columns: minmax(0, 1fr) 90px 90px 32px;
+  align-items: center; gap: 8px; height: 40px; padding: 0 4px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1, #e4e6eb);
+}
+.dsh-zt-watch__head {
+  height: 30px; border-bottom: 1px solid var(--dsw-alias-border-l1, #e4e6eb);
+  font-size: 10px; color: var(--dsw-alias-label-secondary, #6b7280);
+}
+.dsh-zt-watch__stock { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.dsh-zt-watch__name {
+  font-size: 12.5px; font-weight: 600; color: var(--dsw-alias-label-primary, #1d2129);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.dsh-zt-watch__code { font-size: 10.5px; color: var(--dsw-alias-label-secondary, #6b7280); }
+.dsh-zt-watch__market {
+  font-size: 8.5px; line-height: 1; padding: 2px 4px; border-radius: 3px;
+  color: var(--dsw-alias-label-secondary, #6b7280); background: var(--dsw-alias-bg-layer-2, #eef0f4);
+}
+.dsh-zt-watch__price { text-align: right; font-size: 12px; color: var(--dsw-alias-label-primary, #1d2129); }
+.dsh-zt-watch__pct { text-align: right; font-size: 12px; }
+.dsh-zt-watch__remove {
+  width: 24px; height: 24px; border: 0; border-radius: 6px; background: transparent;
+  color: var(--dsw-alias-label-secondary, #6b7280); font-size: 12px; cursor: pointer;
+}
+.dsh-zt-watch__remove:hover { background: var(--dsw-alias-bg-layer-2, #eef0f4); color: var(--dsw-alias-label-primary, #1d2129); }
 
 .dsh-zt-toolbar {
   display: flex; align-items: center; gap: 8px; padding: 7px 14px; flex: none;
