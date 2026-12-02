@@ -507,6 +507,7 @@ window.__ModuleLoader__.load({
       const [watchQuery, setWatchQuery] = React.useState('')
       const [watchResults, setWatchResults] = React.useState([])
       const [sprintRows, setSprintRows] = React.useState([])
+      const [sprintGap, setSprintGap] = React.useState(4)
       const [sprintError, setSprintError] = React.useState(undefined)
       const hoverTimer = React.useRef(0)
       const failures = React.useRef(0)
@@ -630,6 +631,7 @@ window.__ModuleLoader__.load({
           const result = await post('sprint', {})
           if (result?.ok === true) {
             setSprintRows(Array.isArray(result.rows) ? result.rows : [])
+            setSprintGap(Number(result.gapPct) > 0 ? Number(result.gapPct) : 4)
             setSprintError(undefined)
           } else {
             setSprintError(result?.error ?? 'sprint')
@@ -774,7 +776,7 @@ window.__ModuleLoader__.load({
                 t,
                 rows: sprintRows,
                 error: sprintError,
-                gap: 1,
+                gap: sprintGap,
                 onHover: onSprintHover,
                 onLeave: onRowLeave,
               })
