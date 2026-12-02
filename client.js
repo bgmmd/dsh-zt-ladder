@@ -46,6 +46,7 @@ window.__ModuleLoader__.load({
       'tab.watch': '自选',
       'tab.sprint': '冲刺涨停',
       'status.sprint': '冲刺',
+      'status.watch': '自选',
       'sprint.note': '距涨停 ≤ {gap}% · 每 3 秒刷新',
       'sprint.empty': '暂无接近涨停的股票',
       'sprint.error': '冲刺列表加载失败',
@@ -153,6 +154,7 @@ window.__ModuleLoader__.load({
       'tab.watch': 'Watchlist',
       'tab.sprint': 'Sprint',
       'status.sprint': 'sprint',
+      'status.watch': 'watch',
       'sprint.note': 'Within {gap}% of limit · refreshed every 3s',
       'sprint.empty': 'No stock is near the limit price',
       'sprint.error': 'Failed to load the sprint list',
@@ -762,6 +764,8 @@ window.__ModuleLoader__.load({
         onAdd: addWatch,
         onRemove: removeWatch,
         onSubmit: submitWatchQuery,
+        onHover: onWatchHover,
+        onLeave: onRowLeave,
       })
 
       return ReactDOM.createPortal(
@@ -896,6 +900,35 @@ window.__ModuleLoader__.load({
           if (row !== undefined) setHover({ row, rect })
         }, HOVER_DELAY_MS)
       }
+
+      /** Hover intent for the self-maintained watchlist; build a row from the quote. */
+      function onWatchHover(event) {
+        const target = event.target
+        if (target instanceof Element && target.closest('.dsh-zt-watch__remove') !== null) return
+        const rowEl = target instanceof Element ? target.closest('.dsh-zt-watch__row') : null
+        if (rowEl === null) return
+        const code = rowEl.getAttribute('data-code')
+        if (code === null) return
+        if (hover !== undefined && hover.row.code === code) return
+        window.clearTimeout(hoverTimer.current)
+        const rect = rowEl.getBoundingClientRect()
+        hoverTimer.current = window.setTimeout(() => {
+          const entry = watch.find((item) => item.code === code)
+          if (entry === undefined) return
+          const quote = watchQuotes[code]
+          setHover({
+            row: {
+              code: entry.code,
+              name: entry.name || quote?.name || entry.code,
+              secid: entry.secid,
+              state: 'watch',
+              price: typeof quote?.price === 'number' ? quote.price : undefined,
+              pct: typeof quote?.pct === 'number' ? quote.pct : undefined,
+            },
+            rect,
+          })
+        }, HOVER_DELAY_MS)
+      }
     }
 
     /** Theme heat strip above the table for the first three tabs. */
@@ -931,8 +964,12 @@ window.__ModuleLoader__.load({
     }
 
     /** Self-maintained watchlist tab; codes and names both resolve through the Host. */
-    function WatchView({ t, watch, quotes, query, results, onQuery, onAdd, onRemove, onSubmit }) {
-      return h('div', { className: 'dsh-zt-watch' },
+    function WatchView({ t, watch, quotes, query, results, onQuery, onAdd, onRemove, onSubmit, onHover, onLeave }) {
+      return h('div', {
+        className: 'dsh-zt-watch',
+        onMouseOver: onHover,
+        onMouseLeave: onLeave,
+      },
         h('div', { className: 'dsh-zt-watch__add' },
           h('input', {
             className: 'dsh-zt-watch__input',
@@ -973,7 +1010,11 @@ window.__ModuleLoader__.load({
               const price = typeof quote?.price === 'number' && Number.isFinite(quote.price)
                 ? quote.price.toFixed(2)
                 : '—'
-              return h('div', { key: entry.code, className: 'dsh-zt-watch__row' },
+              return h('div', {
+                key: entry.code,
+                className: 'dsh-zt-watch__row',
+                'data-code': entry.code,
+              },
                 h('div', { className: 'dsh-zt-watch__stock' },
                   h('span', { className: 'dsh-zt-watch__name' }, name),
                   h('span', { className: 'dsh-zt-watch__code num' }, entry.code),
@@ -1313,19 +1354,26 @@ window.__ModuleLoader__.load({
       const onChartLeave = () => setHoverIndex(undefined)
 
       const isSprint = row.state === 'sprint'
-      const chip = isSprint
-        ? tx(t, 'status.sprint')
-        : row.state === 'promoted'
-          ? tx(t, 'status.promoted')
-          : row.state === 'broken' ? tx(t, 'status.broken') : tx(t, 'status.failed')
-      const chipClass = isSprint
-        ? 'is-sprint'
-        : row.state === 'promoted' ? 'is-promoted' : row.state === 'broken' ? 'is-broken' : 'is-failed'
-      const meta = isSprint
-        ? `${row.boardLabel ?? tx(t, 'col.board')} · ${tx(t, 'float.toLimit', { gap: Number(row.gapPct ?? 0).toFixed(2) })}`
-        : isPromoted(row)
-          ? `${tx(t, 'float.seal')} ${row.fbt ?? '—'} · ${tx(t, 'float.fund')} ${money(row.fund)}`
-          : `${tx(t, 'float.yesterday', { n: row.prevLbc ?? 0 })} · ${tx(t, 'float.today')} ${pctText(row.pct)}`
+      const isWatch = row.state === 'watch'
+      const chip = isWatch
+        ? tx(t, 'status.watch')
+        : isSprint
+          ? tx(t, 'status.sprint')
+          : row.state === 'promoted'
+            ? tx(t, 'status.promoted')
+            : row.state === 'broken' ? tx(t, 'status.broken') : tx(t, 'status.failed')
+      const chipClass = isWatch
+        ? 'is-watch'
+        : isSprint
+          ? 'is-sprint'
+          : row.state === 'promoted' ? 'is-promoted' : row.state === 'broken' ? 'is-broken' : 'is-failed'
+      const meta = isWatch
+        ? `${tx(t, 'float.today')} ${pctText(row.pct)}`
+        : isSprint
+          ? `${row.boardLabel ?? tx(t, 'col.board')} · ${tx(t, 'float.toLimit', { gap: Number(row.gapPct ?? 0).toFixed(2) })}`
+          : isPromoted(row)
+            ? `${tx(t, 'float.seal')} ${row.fbt ?? '—'} · ${tx(t, 'float.fund')} ${money(row.fund)}`
+            : `${tx(t, 'float.yesterday', { n: row.prevLbc ?? 0 })} · ${tx(t, 'float.today')} ${pctText(row.pct)}`
 
       const ro = (label, value, className) => h('span', { className: 'dsh-zt-float__ro' },
         h('span', { className: 'dsh-zt-float__ro-label' }, label),
@@ -1756,6 +1804,10 @@ window.__ModuleLoader__.load({
 .dsh-zt-chip.is-sprint {
   color: var(--dsw-alias-brand-primary, #4d6bfe);
   background: color-mix(in srgb, var(--dsw-alias-brand-primary, #4d6bfe) 14%, transparent);
+}
+.dsh-zt-chip.is-watch {
+  color: var(--dsw-alias-label-secondary, #6b7280);
+  background: var(--dsw-alias-bg-layer-2, #eef0f4);
 }
 
 .dsh-zt-toolbar {
