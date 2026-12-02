@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { assembleLadder, formatYmd, isAuctionSeal, limitPriceOf, limitRatioOf, marketStatusOf, parseTencentMinute, resolveConfig, shortTime, sortTabRows, sprintBoardLabel, __internal } from '../index.js'
+import { assembleLadder, formatYmd, isAuctionSeal, limitPriceOf, limitRatioOf, marketStatusOf, normalizeDailyKlines, parseTencentMinute, resolveConfig, shortTime, sortTabRows, sprintBoardLabel, __internal } from '../index.js'
 
 const settings = resolveConfig({ autoRefreshSec: 3 })
 
@@ -186,6 +186,22 @@ test('reason rows keep up to six theme tags for statistics', () => {
   })
   const row = rows.find((item) => item.code === '600010')
   assert.equal(row.plates.length, 6)
+})
+
+test('normalizeDailyKlines maps Eastmoney daily rows and skips broken lines', () => {
+  const rows = normalizeDailyKlines([
+    '2026-11-28,10.00,10.50,10.80,9.90,12345,13000000.00,9.00,5.00,0.50,2.10',
+    '2026-12-01,10.50,10.20,10.65,10.10,8000,8300000.00,5.24,-2.86,-0.30,1.40',
+    'broken,row',
+    '2026-12-02,-,10.30,10.40,10.00,0,0,0,0,0,0',
+  ])
+  assert.equal(rows.length, 2)
+  assert.deepEqual(rows[0], {
+    date: '2026-11-28', open: 10, close: 10.5, high: 10.8, low: 9.9,
+    volume: 12345, amount: 13000000, amplitude: 9, pct: 5, turnover: 2.1,
+  })
+  assert.equal(rows[1].date, '2026-12-01')
+  assert.equal(rows[1].volume, 8000)
 })
 
 test('limit ratios follow the board and the ST flag', () => {

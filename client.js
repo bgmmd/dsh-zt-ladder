@@ -21,7 +21,7 @@ window.__ModuleLoader__.load({
     const PANEL_WIDTH = 1000
     const PANEL_HEIGHT = 660
     const FLOAT_WIDTH = 300
-    const FLOAT_HEIGHT = 256
+    const FLOAT_HEIGHT = 292
     const HOVER_DELAY_MS = 160
     const WATCH_KEY = `${PACKAGE}:watchlist`
     const WATCH_REFRESH_MS = 3000
@@ -115,6 +115,11 @@ window.__ModuleLoader__.load({
       'float.fund': '封单',
       'float.today': '今日',
       'float.live': '实时分时',
+      'float.minute': '分时',
+      'float.daily': '日K',
+      'float.dailyMeta': '前复权 · 近 {n} 日',
+      'float.dailyLoading': '日K加载中…',
+      'float.dailyError': '日K获取失败',
       'float.yesterday': '昨日{n}板',
       'status.promoted': '晋级',
       'status.failed': '未晋级',
@@ -131,6 +136,13 @@ window.__ModuleLoader__.load({
       'readout.price': '价格',
       'readout.avg': '均价',
       'readout.volume': '成交量',
+      'readout.date': '日期',
+      'readout.open': '开盘',
+      'readout.high': '最高',
+      'readout.low': '最低',
+      'readout.close': '收盘',
+      'readout.change': '涨跌',
+      'readout.turnover': '换手',
       'unit.lots': '手',
     }
 
@@ -223,6 +235,11 @@ window.__ModuleLoader__.load({
       'float.fund': 'queue',
       'float.today': 'today',
       'float.live': 'live',
+      'float.minute': 'Intraday',
+      'float.daily': 'Daily',
+      'float.dailyMeta': 'qfq · last {n} days',
+      'float.dailyLoading': 'Loading daily…',
+      'float.dailyError': 'Daily data unavailable',
       'float.yesterday': '{n} boards yesterday',
       'status.promoted': 'promoted',
       'status.failed': 'failed',
@@ -239,6 +256,13 @@ window.__ModuleLoader__.load({
       'readout.price': 'Price',
       'readout.avg': 'Avg',
       'readout.volume': 'Volume',
+      'readout.date': 'Date',
+      'readout.open': 'Open',
+      'readout.high': 'High',
+      'readout.low': 'Low',
+      'readout.close': 'Close',
+      'readout.change': 'Chg',
+      'readout.turnover': 'Turn',
       'unit.lots': 'lots',
     }
 
@@ -1283,6 +1307,8 @@ window.__ModuleLoader__.load({
     function TimelineFloat({ t, row, rect, onLeave }) {
       const [state, setState] = React.useState({ loading: true, data: undefined, stale: false })
       const [hoverIndex, setHoverIndex] = React.useState(undefined)
+      const [view, setView] = React.useState('minute')
+      const [daily, setDaily] = React.useState({ loading: false, data: undefined })
       const lastRef = React.useRef(undefined)
       const chartRef = React.useRef(null)
       const refreshSec = 15
@@ -1313,6 +1339,34 @@ window.__ModuleLoader__.load({
         }
       }, [row.secid])
 
+      React.useEffect(() => {
+        setView('minute')
+        setHoverIndex(undefined)
+      }, [row.secid])
+
+      React.useEffect(() => {
+        if (view !== 'daily') return undefined
+        let cancelled = false
+        setDaily({ loading: true, data: undefined })
+        const load = async () => {
+          try {
+            const result = await post('daily', { secid: row.secid, limit: 120 })
+            if (cancelled) return
+            if (result?.ok === true && Array.isArray(result.rows)) {
+              setDaily({ loading: false, data: result })
+            } else {
+              setDaily({ loading: false, data: undefined })
+            }
+          } catch {
+            if (!cancelled) setDaily({ loading: false, data: undefined })
+          }
+        }
+        void load()
+        return () => {
+          cancelled = true
+        }
+      }, [view, row.secid])
+
       const position = React.useMemo(() => {
         let left = rect.right + 14
         if (left + FLOAT_WIDTH > window.innerWidth - 12) {
@@ -1331,6 +1385,10 @@ window.__ModuleLoader__.load({
       const boundedHover = hoverIndex !== undefined && hoverIndex >= 0 && hoverIndex < points.length ? hoverIndex : undefined
       const shownIndex = boundedHover !== undefined ? boundedHover : points.length - 1
       const shown = shownIndex >= 0 ? points[shownIndex] : undefined
+      const dailyRows = daily.data?.rows ?? []
+      const dailyBounded = hoverIndex !== undefined && hoverIndex >= 0 && hoverIndex < dailyRows.length ? hoverIndex : undefined
+      const dailyShown = dailyRows[dailyBounded !== undefined ? dailyBounded : dailyRows.length - 1]
+      const dailyTone = dailyShown === undefined ? 'flat' : (Number(dailyShown.pct) >= 0 ? 'up' : 'down')
       const preClose = Number(state.data?.preClose) || (
         row.price !== undefined && typeof row.pct === 'number' && row.pct > -99
           ? row.price / (1 + row.pct / 100)
@@ -1339,16 +1397,29 @@ window.__ModuleLoader__.load({
       const priceTone = shown !== undefined && Number.isFinite(preClose)
         ? (Number(shown[1]) >= preClose ? 'up' : 'down')
         : 'flat'
+      const switchView = (next) => {
+        if (next === view) return
+        setHoverIndex(undefined)
+        setView(next)
+      }
 
       const onChartMove = (event) => {
         const box = chartRef.current
-        if (box === null || points.length === 0) return
+        if (box === null) return
+        const total = view === 'daily' ? dailyRows.length : points.length
+        if (total === 0) return
         const bounds = box.getBoundingClientRect()
         const inner = bounds.width - 12
         if (inner <= 0) return
         const ratio = Math.max(0, Math.min(1, (event.clientX - bounds.left - 6) / inner))
-        const slot = Math.round((((ratio * 288) - 6) / 276) * 240)
-        const next = Math.max(0, Math.min(points.length - 1, slot))
+        let next
+        if (view === 'daily') {
+          next = Math.round(ratio * (total - 1))
+        } else {
+          const slot = Math.round((((ratio * 288) - 6) / 276) * 240)
+          next = slot
+        }
+        next = Math.max(0, Math.min(total - 1, next))
         setHoverIndex((previous) => (previous === next ? previous : next))
       }
       const onChartLeave = () => setHoverIndex(undefined)
@@ -1395,30 +1466,175 @@ window.__ModuleLoader__.load({
         h('span', { className: `dsh-zt-float__price is-${pctClass(row.pct)}` },
           h('b', { className: 'num' }, row.price === undefined ? '—' : row.price.toFixed(2)),
           h('span', { className: 'num' }, pctText(row.pct)))),
-      h('div', { className: `dsh-zt-float__readout${boundedHover !== undefined ? ' is-hover' : ''}` },
-        ro(tx(t, 'readout.time'), shown?.[0] ?? '—'),
-        ro(tx(t, 'readout.price'), shown === undefined ? '—' : Number(shown[1]).toFixed(2), priceTone === 'up' ? 'is-up' : priceTone === 'down' ? 'is-down' : undefined),
-        ro(tx(t, 'readout.avg'), shown === undefined ? '—' : Number(shown[2]).toFixed(2)),
-        ro(tx(t, 'readout.volume'), shown === undefined ? '—' : `${formatLots(shown[3])} ${tx(t, 'unit.lots')}`)),
+      h('div', { className: 'dsh-zt-float__views' },
+        h('div', { className: 'dsh-zt-float__seg', role: 'group' },
+          h('button', {
+            type: 'button',
+            className: `dsh-zt-float__seg-btn${view === 'minute' ? ' is-on' : ''}`,
+            onClick: () => switchView('minute'),
+          }, tx(t, 'float.minute')),
+          h('button', {
+            type: 'button',
+            className: `dsh-zt-float__seg-btn${view === 'daily' ? ' is-on' : ''}`,
+            onClick: () => switchView('daily'),
+          }, tx(t, 'float.daily'))),
+        view === 'daily'
+          ? h('span', { className: 'dsh-zt-float__views-hint' }, tx(t, 'float.dailyMeta', { n: dailyRows.length || 120 }))
+          : null),
+      view === 'daily'
+        ? h('div', { className: `dsh-zt-float__readout is-daily${dailyBounded !== undefined ? ' is-hover' : ''}` },
+          ro(tx(t, 'readout.date'), dailyShown?.date ?? '—'),
+          ro(tx(t, 'readout.open'), dailyShown === undefined ? '—' : Number(dailyShown.open).toFixed(2)),
+          ro(tx(t, 'readout.high'), dailyShown === undefined ? '—' : Number(dailyShown.high).toFixed(2)),
+          ro(tx(t, 'readout.low'), dailyShown === undefined ? '—' : Number(dailyShown.low).toFixed(2)),
+          ro(tx(t, 'readout.close'), dailyShown === undefined ? '—' : Number(dailyShown.close).toFixed(2),
+            dailyTone === 'up' ? 'is-up' : dailyTone === 'down' ? 'is-down' : undefined),
+          ro(tx(t, 'readout.change'), dailyShown === undefined
+            ? '—'
+            : `${Number(dailyShown.pct) >= 0 ? '+' : ''}${Number(dailyShown.pct).toFixed(2)}%`,
+          dailyTone === 'up' ? 'is-up' : dailyTone === 'down' ? 'is-down' : undefined),
+          ro(tx(t, 'readout.volume'), dailyShown === undefined
+            ? '—'
+            : `${formatLots(dailyShown.volume)} ${tx(t, 'unit.lots')}`),
+          ro(tx(t, 'readout.turnover'), dailyShown === undefined
+            ? '—'
+            : `${Number(dailyShown.turnover).toFixed(2)}%`))
+        : h('div', { className: `dsh-zt-float__readout${boundedHover !== undefined ? ' is-hover' : ''}` },
+          ro(tx(t, 'readout.time'), shown?.[0] ?? '—'),
+          ro(tx(t, 'readout.price'), shown === undefined ? '—' : Number(shown[1]).toFixed(2), priceTone === 'up' ? 'is-up' : priceTone === 'down' ? 'is-down' : undefined),
+          ro(tx(t, 'readout.avg'), shown === undefined ? '—' : Number(shown[2]).toFixed(2)),
+          ro(tx(t, 'readout.volume'), shown === undefined ? '—' : `${formatLots(shown[3])} ${tx(t, 'unit.lots')}`)),
       h('div', {
         className: 'dsh-zt-float__chart',
         ref: chartRef,
         onMouseMove: onChartMove,
         onMouseLeave: onChartLeave,
       },
-      state.loading
-        ? h('div', { className: 'dsh-zt-float__placeholder' }, tx(t, 'float.loading'))
-        : state.data === undefined
-          ? h('div', { className: 'dsh-zt-float__placeholder' }, tx(t, 'float.error'))
-          : h('div', { dangerouslySetInnerHTML: { __html: chartSvg(state.data, row, boundedHover) } })),
-      h('div', { className: 'dsh-zt-float__legend' },
-        h('span', null, h('i', { className: 'lg-price' }), tx(t, 'chart.intraday')),
-        h('span', null, h('i', { className: 'lg-avg' }), tx(t, 'float.avg')),
-        h('span', null, h('i', { className: 'lg-prev' }), tx(t, 'float.preClose')),
-        h('span', null, h('i', { className: 'lg-vol' }), tx(t, 'chart.volume'))),
+      view === 'daily'
+        ? daily.loading
+          ? h('div', { className: 'dsh-zt-float__placeholder' }, tx(t, 'float.dailyLoading'))
+          : daily.data === undefined || dailyRows.length === 0
+            ? h('div', { className: 'dsh-zt-float__placeholder' }, tx(t, 'float.dailyError'))
+            : h('div', { dangerouslySetInnerHTML: { __html: dailyChartSvg(daily.data, dailyBounded) } })
+        : state.loading
+          ? h('div', { className: 'dsh-zt-float__placeholder' }, tx(t, 'float.loading'))
+          : state.data === undefined
+            ? h('div', { className: 'dsh-zt-float__placeholder' }, tx(t, 'float.error'))
+            : h('div', { dangerouslySetInnerHTML: { __html: chartSvg(state.data, row, boundedHover) } })),
+      view === 'daily'
+        ? h('div', { className: 'dsh-zt-float__legend is-daily' },
+          h('span', null, h('i', { className: 'lg-ma5' }), 'MA5'),
+          h('span', null, h('i', { className: 'lg-ma10' }), 'MA10'),
+          h('span', null, h('i', { className: 'lg-ma20' }), 'MA20'),
+          h('span', null, h('i', { className: 'lg-vol' }), tx(t, 'chart.volume')))
+        : h('div', { className: 'dsh-zt-float__legend' },
+          h('span', null, h('i', { className: 'lg-price' }), tx(t, 'chart.intraday')),
+          h('span', null, h('i', { className: 'lg-avg' }), tx(t, 'float.avg')),
+          h('span', null, h('i', { className: 'lg-prev' }), tx(t, 'float.preClose')),
+          h('span', null, h('i', { className: 'lg-vol' }), tx(t, 'chart.volume'))),
       h('div', { className: 'dsh-zt-float__meta' },
-        h('span', null, meta, state.stale ? h('span', { className: 'dsh-zt-float__stale' }, ` · ${tx(t, 'float.stale')}`) : null),
-        h('span', { className: 'dsh-zt-float__live' }, h('i'), tx(t, 'float.live'))))
+        h('span', null, meta, view === 'minute' && state.stale ? h('span', { className: 'dsh-zt-float__stale' }, ` · ${tx(t, 'float.stale')}`) : null),
+        h('span', { className: 'dsh-zt-float__live' }, h('i'), tx(t, view === 'daily' ? 'float.daily' : 'float.live'))))
+    }
+
+    /** Daily candlesticks + MA5/10/20 and volume, drawn as plain SVG. */
+    function dailyChartSvg(daily, hoverIndex) {
+      const rows = Array.isArray(daily?.rows) ? daily.rows : []
+      const width = 288
+      const height = 128
+      const padTop = 8
+      const priceHeight = 82
+      const volTop = 94
+      const volHeight = 20
+      const left = 6
+      const right = 6
+      if (rows.length === 0) return '<div class="dsh-zt-float__placeholder">—</div>'
+      const closes = rows.map((item) => Number(item.close))
+      const highs = rows.map((item) => Number(item.high))
+      const lows = rows.map((item) => Number(item.low))
+      if (![...closes, ...highs, ...lows].every(Number.isFinite)) {
+        return '<div class="dsh-zt-float__placeholder">—</div>'
+      }
+      let min = Math.min(...lows)
+      let max = Math.max(...highs)
+      if (!(max > min)) {
+        min *= 0.995
+        max *= 1.005
+      }
+      const pad = (max - min) * 0.08
+      min -= pad
+      max += pad
+      const slot = (width - left - right) / rows.length
+      const x = (index) => left + (index + 0.5) * slot
+      const y = (value) => padTop + (1 - (value - min) / (max - min)) * priceHeight
+      const bodyWidth = Math.max(1.2, Math.min(4.5, slot * 0.62))
+      const up = 'var(--dsh-zt-up)'
+      const down = 'var(--dsh-zt-down)'
+      const candles = rows.map((item, index) => {
+        const open = Number(item.open)
+        const close = Number(item.close)
+        const high = Number(item.high)
+        const low = Number(item.low)
+        const color = close >= open ? up : down
+        const top = Math.min(y(open), y(close))
+        const bodyHeight = Math.max(1, Math.abs(y(open) - y(close)))
+        return `<line x1="${x(index).toFixed(1)}" y1="${y(high).toFixed(1)}" x2="${x(index).toFixed(1)}" y2="${y(low).toFixed(1)}" stroke="${color}" stroke-width="0.8"/>`
+          + `<rect x="${(x(index) - bodyWidth / 2).toFixed(1)}" y="${top.toFixed(1)}" width="${bodyWidth.toFixed(1)}" height="${bodyHeight.toFixed(1)}" fill="${color}" rx="0.35"/>`
+      }).join('')
+      const maPath = (count) => {
+        const parts = []
+        let started = false
+        for (let index = count - 1; index < closes.length; index += 1) {
+          let sum = 0
+          for (let cursor = index - count + 1; cursor <= index; cursor += 1) sum += closes[cursor]
+          const value = sum / count
+          parts.push(`${started ? 'L' : 'M'}${x(index).toFixed(1)},${y(value).toFixed(1)}`)
+          started = true
+        }
+        return parts.join(' ')
+      }
+      const ma5 = maPath(5)
+      const ma10 = maPath(10)
+      const ma20 = maPath(20)
+      const maxVolume = Math.max(...rows.map((item) => Number(item.volume) || 0), 1)
+      const barWidth = Math.max(1, slot * 0.5)
+      const bars = rows.map((item, index) => {
+        const volume = Number(item.volume) || 0
+        const barHeight = Math.max(1, (volume / maxVolume) * volHeight)
+        const color = Number(item.close) >= Number(item.open) ? up : down
+        const opacity = index === hoverIndex ? '.9' : '.5'
+        return `<rect x="${(x(index) - barWidth / 2).toFixed(1)}" y="${(volTop + volHeight - barHeight).toFixed(1)}" width="${barWidth.toFixed(1)}" height="${barHeight.toFixed(1)}" rx="0.5" fill="${color}" opacity="${opacity}"/>`
+      }).join('')
+      const boundedHover = typeof hoverIndex === 'number' && hoverIndex >= 0 && hoverIndex < rows.length ? hoverIndex : -1
+      const crosshair = boundedHover < 0 ? '' : (() => {
+        const item = rows[boundedHover]
+        const cx = x(boundedHover).toFixed(1)
+        const cy = y(Number(item.close)).toFixed(1)
+        const color = Number(item.close) >= Number(item.open) ? up : down
+        return `<line x1="${cx}" y1="${padTop}" x2="${cx}" y2="${(volTop + volHeight).toFixed(1)}" stroke="var(--dsw-alias-label-secondary)" stroke-width="0.8" stroke-dasharray="2 2" opacity=".65"/>`
+          + `<line x1="${left}" y1="${cy}" x2="${(width - right).toFixed(1)}" y2="${cy}" stroke="var(--dsw-alias-label-secondary)" stroke-width="0.7" stroke-dasharray="2 3" opacity=".35"/>`
+          + `<circle cx="${cx}" cy="${cy}" r="2.4" fill="${color}" stroke="var(--dsw-alias-bg-layer-1)" stroke-width="1"/>`
+      })()
+      const grid = [0.25, 0.5, 0.75].map((ratio) => {
+        const gy = (padTop + ratio * priceHeight).toFixed(1)
+        return `<line x1="${left}" y1="${gy}" x2="${width - right}" y2="${gy}" stroke="var(--dsw-alias-border-l1)" stroke-width="1"/>`
+      }).join('')
+      const label = (text, lx, ly, anchor) => `<text x="${lx}" y="${ly}" fill="var(--dsw-alias-label-secondary)" font-size="7.5" text-anchor="${anchor ?? 'start'}">${text}</text>`
+      const firstDate = String(rows[0].date).slice(5)
+      const lastDate = String(rows[rows.length - 1].date).slice(5)
+      return `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="daily candlesticks">
+        ${grid}
+        <path d="${ma20}" fill="none" stroke="#a855f7" stroke-width="0.85" opacity=".85"/>
+        <path d="${ma10}" fill="none" stroke="#4d6bfe" stroke-width="0.85" opacity=".85"/>
+        <path d="${ma5}" fill="none" stroke="var(--dsh-zt-warn)" stroke-width="0.95" opacity=".95"/>
+        ${candles}
+        ${bars}
+        ${crosshair}
+        ${label(max.toFixed(2), left + 1, 12)}
+        ${label(min.toFixed(2), left + 1, padTop + priceHeight - 2)}
+        ${label(firstDate, left, height - 3)}
+        ${label(lastDate, width - right, height - 3, 'end')}
+      </svg>`
     }
 
     /** Minute line + average + previous close, drawn as plain SVG. */
@@ -1924,11 +2140,35 @@ window.__ModuleLoader__.load({
 .dsh-zt-float__price span { display: block; font-size: 10.5px; font-weight: 600; }
 .dsh-zt-float__price.is-up b, .dsh-zt-float__price.is-up span { color: var(--dsw-alias-state-error-primary, #e5484d); }
 .dsh-zt-float__price.is-down b, .dsh-zt-float__price.is-down span { color: var(--dsw-alias-state-success-primary, #0d9f74); }
+.dsh-zt-float__views { display: flex; align-items: center; gap: 8px; padding: 1px 11px 2px; }
+.dsh-zt-float__seg {
+  display: inline-flex; align-items: center; gap: 1px; padding: 1px;
+  border: 1px solid var(--dsw-alias-border-l1, #e4e6eb); border-radius: 5px;
+  background: var(--dsw-alias-bg-layer-2, #eef0f4);
+}
+.dsh-zt-float__seg-btn {
+  appearance: none; border: 0; background: transparent; cursor: pointer;
+  font: inherit; font-size: 9.5px; line-height: 1.25; color: var(--dsw-alias-label-secondary, #6b7280);
+  padding: 2px 7px; border-radius: 4px;
+}
+.dsh-zt-float__seg-btn:hover:not(.is-on) { color: var(--dsw-alias-label-primary, #1d2129); }
+.dsh-zt-float__seg-btn.is-on {
+  background: var(--dsw-alias-bg-layer-1, #fff); color: var(--dsw-alias-label-primary, #1d2129);
+  font-weight: 600; box-shadow: 0 1px 2px rgba(15,23,42,.1);
+}
+.dsh-zt-float__views-hint { margin-left: auto; font-size: 9px; color: var(--dsw-alias-label-secondary, #6b7280); white-space: nowrap; }
 .dsh-zt-float__readout {
   display: flex; align-items: baseline; gap: 10px; padding: 3px 12px 1px;
   font-size: 9.5px; color: var(--dsw-alias-label-secondary, #6b7280);
   white-space: nowrap; overflow: hidden;
 }
+.dsh-zt-float__readout.is-daily {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px 8px;
+  padding: 3px 11px 2px; white-space: normal; overflow: visible;
+}
+.dsh-zt-float__readout.is-daily .dsh-zt-float__ro { display: flex; flex-direction: column; gap: 0; min-width: 0; }
+.dsh-zt-float__readout.is-daily .dsh-zt-float__ro-label { font-size: 8.5px; line-height: 1.25; }
+.dsh-zt-float__readout.is-daily .dsh-zt-float__ro b { font-size: 10px; line-height: 1.3; white-space: nowrap; }
 .dsh-zt-float__readout.is-hover { color: var(--dsw-alias-label-primary, #1d2129); }
 .dsh-zt-float__ro { display: inline-flex; align-items: baseline; gap: 3px; min-width: 0; }
 .dsh-zt-float__ro-label { color: var(--dsw-alias-label-secondary, #6b7280); }
@@ -1943,6 +2183,9 @@ window.__ModuleLoader__.load({
 .dsh-zt-float__legend .lg-price { background: var(--dsw-alias-state-error-primary, #e5484d); }
 .dsh-zt-float__legend .lg-avg { background: var(--dsw-alias-state-warn-primary, #d97706); }
 .dsh-zt-float__legend .lg-prev { background: var(--dsw-alias-label-secondary, #6b7280); opacity: .6; }
+.dsh-zt-float__legend .lg-ma5 { background: var(--dsw-alias-state-warn-primary, #d97706); }
+.dsh-zt-float__legend .lg-ma10 { background: #4d6bfe; }
+.dsh-zt-float__legend .lg-ma20 { background: #a855f7; }
 .dsh-zt-float__legend .lg-vol { width: 6px; height: 6px; border-radius: 1px; background: var(--dsw-alias-label-secondary, #6b7280); opacity: .55; }
 .dsh-zt-float__meta {
   display: flex; align-items: center; gap: 6px; padding: 7px 11px; font-size: 10px; white-space: nowrap;

@@ -74,6 +74,8 @@ const SPRINT_GAP_PCT = 4
 const SPRINT_LIMIT = 40
 const timelineCache = new Map()
 const timelineInflight = new Map()
+const dailyCache = new Map()
+const dailyInflight = new Map()
 let timelineActive = 0
 const timelineWaiters = []
 let ladderInflight
@@ -97,6 +99,7 @@ export function apply(ctx, config) {
     search: (body) => searchOf(settings, body),
     watch: (body) => watchOf(settings, body),
     sprint: () => sprintOf(settings),
+    daily: (body) => dailyOf(settings, body),
   }
   for (const [action, run] of Object.entries(handlers)) {
     ctx.effect(
@@ -967,6 +970,77 @@ async function withTimelineSlot(task) {
 }
 
 /** Cached, single-flight timeline load. */
+/**
+ * Normalise Eastmoney daily K-line rows. f56 is already in lots (手) for every
+ * A-share board, so no unit inference is needed here.
+ */
+export function normalizeDailyKlines(klines) {
+  const rows = []
+  for (const line of Array.isArray(klines) ? klines : []) {
+    const parts = String(line).split(',')
+    if (parts.length < 7) continue
+    const [date, openRaw, closeRaw, highRaw, lowRaw, volumeRaw, amountRaw, amplitudeRaw, pctRaw, changeRaw, turnoverRaw] = parts
+    const open = Number(openRaw)
+    const close = Number(closeRaw)
+    const high = Number(highRaw)
+    const low = Number(lowRaw)
+    const volume = Number(volumeRaw)
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || ![open, close, high, low, volume].every(Number.isFinite)) continue
+    rows.push({
+      date,
+      open,
+      close,
+      high,
+      low,
+      volume,
+      amount: Number(amountRaw) || 0,
+      amplitude: Number(amplitudeRaw) || 0,
+      pct: Number(pctRaw) || 0,
+      turnover: Number(turnoverRaw) || 0,
+    })
+  }
+  return rows
+}
+
+/** Eastmoney daily K-line (forward adjusted) for the hover card's daily view. */
+async function fetchDaily(settings, secid, limit) {
+  const url = `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${encodeURIComponent(secid)}&klt=101&fqt=1&lmt=${limit}&end=20500101&iscca=1&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61&ut=${EM_UT}`
+  const json = await getJson(url, HEADERS_EM, Math.min(settings.httpTimeoutMs, 6000))
+  const data = json?.data
+  if (data === null || data === undefined) return undefined
+  const rows = normalizeDailyKlines(data.klines)
+  if (rows.length === 0) return undefined
+  return { secid, name: typeof data.name === 'string' ? data.name : '', rows }
+}
+
+async function dailyOf(settings, body) {
+  const secid = typeof body?.secid === 'string' ? body.secid : ''
+  if (!/^[01]\.\d{6}$/.test(secid)) return { ok: false, error: 'invalid-request' }
+  const limit = Number.isFinite(body?.limit) ? Math.max(30, Math.min(250, Math.round(body.limit))) : 120
+  const key = `${secid}:${limit}`
+  const cached = dailyCache.get(key)
+  if (cached !== undefined && Date.now() - cached.at < 60 * 1000) return cached.data
+  const pending = dailyInflight.get(key)
+  if (pending !== undefined) return pending
+  const task = (async () => {
+    try {
+      const data = await fetchDaily(settings, secid, limit)
+      if (data === undefined) return { ok: false, error: 'no-data' }
+      const payload = { ok: true, ...data, limit, fetchedAt: Date.now() }
+      dailyCache.set(key, { at: Date.now(), data: payload })
+      return payload
+    } catch (error) {
+      return { ok: false, error: 'upstream', detail: describe(error) }
+    }
+  })()
+  dailyInflight.set(key, task)
+  try {
+    return await task
+  } finally {
+    dailyInflight.delete(key)
+  }
+}
+
 async function timelineOf(settings, body) {
   const code = typeof body?.code === 'string' ? body.code : ''
   const secid = typeof body?.secid === 'string' ? body.secid : ''
