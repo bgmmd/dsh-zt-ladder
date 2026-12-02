@@ -1496,7 +1496,7 @@ window.__ModuleLoader__.load({
           ro(tx(t, 'readout.volume'), dailyShown === undefined
             ? '—'
             : `${formatLots(dailyShown.volume)} ${tx(t, 'unit.lots')}`),
-          ro(tx(t, 'readout.turnover'), dailyShown === undefined
+          ro(tx(t, 'readout.turnover'), dailyShown === undefined || !(Number(dailyShown.turnover) > 0)
             ? '—'
             : `${Number(dailyShown.turnover).toFixed(2)}%`))
         : h('div', { className: `dsh-zt-float__readout${boundedHover !== undefined ? ' is-hover' : ''}` },

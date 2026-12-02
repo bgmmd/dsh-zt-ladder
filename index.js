@@ -25,6 +25,7 @@ const MAX_BODY_BYTES = 32 * 1024
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 const EM_UT = '7eea3edcaed734bea9cbfc24409ed989'
 const HEADERS_EM = { 'user-agent': UA, referer: 'https://quote.eastmoney.com/ztb/detail', accept: '*/*' }
+const HEADERS_EM_HIS = { ...HEADERS_EM, referer: 'https://quote.eastmoney.com/' }
 const HEADERS_THS = {
   'user-agent': UA,
   referer: 'https://data.10jqka.com.cn/datacenterph/limitup/limtupInfo.html',
@@ -1002,15 +1003,83 @@ export function normalizeDailyKlines(klines) {
   return rows
 }
 
+/** Tencent's forward-adjusted daily rows: date, open, close, high, low, volume. */
+export function normalizeTencentDaily(rows) {
+  const result = []
+  let previousClose
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!Array.isArray(row) || row.length < 6) continue
+    const [dateRaw, openRaw, closeRaw, highRaw, lowRaw, volumeRaw] = row
+    const date = String(dateRaw ?? '')
+    const open = Number(openRaw)
+    const close = Number(closeRaw)
+    const high = Number(highRaw)
+    const low = Number(lowRaw)
+    const volume = Number(volumeRaw)
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || ![open, close, high, low, volume].every(Number.isFinite)) continue
+    const pct = previousClose > 0 ? round((close / previousClose - 1) * 100) : 0
+    const amplitude = previousClose > 0 ? round(((high - low) / previousClose) * 100) : 0
+    result.push({ date, open, close, high, low, volume, amount: 0, amplitude, pct, turnover: 0 })
+    previousClose = close
+  }
+  return result
+}
+
+/** Tencent fallback when Eastmoney's history endpoint resets the socket. */
+async function fetchTencentDaily(settings, secid, limit) {
+  const [market, code] = secid.split('.')
+  const prefix = /^(4|8|920)/.test(code) ? 'bj' : market === '1' ? 'sh' : 'sz'
+  const symbol = `${prefix}${code}`
+  const count = Math.min(250, limit + 1)
+  let lastError
+  for (const base of [TENCENT_KLINE_FALLBACK, TENCENT_KLINE]) {
+    try {
+      const url = `${base}?param=${encodeURIComponent(`${symbol},day,,,${count},qfq`)}`
+      const json = await getJson(url, HEADERS_TX, Math.min(settings.httpTimeoutMs, 6000))
+      const data = json?.data?.[symbol]
+      const rows = normalizeTencentDaily(data?.qfqday ?? data?.day)
+      const quote = data?.qt?.[symbol]
+      if (rows.length > 0) {
+        return {
+          secid,
+          name: Array.isArray(quote) && typeof quote[1] === 'string' ? quote[1] : '',
+          source: 'tencent',
+          rows: rows.slice(-limit),
+        }
+      }
+    } catch (error) {
+      lastError = error
+    }
+  }
+  if (lastError !== undefined) throw lastError
+  return undefined
+}
+
 /** Eastmoney daily K-line (forward adjusted) for the hover card's daily view. */
 async function fetchDaily(settings, secid, limit) {
-  const url = `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${encodeURIComponent(secid)}&klt=101&fqt=1&lmt=${limit}&end=20500101&iscca=1&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61&ut=${EM_UT}`
-  const json = await getJson(url, HEADERS_EM, Math.min(settings.httpTimeoutMs, 6000))
-  const data = json?.data
-  if (data === null || data === undefined) return undefined
-  const rows = normalizeDailyKlines(data.klines)
-  if (rows.length === 0) return undefined
-  return { secid, name: typeof data.name === 'string' ? data.name : '', rows }
+  let lastError
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const url = `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${encodeURIComponent(secid)}&klt=101&fqt=1&lmt=${limit}&end=20500101&iscca=1&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61&ut=${EM_UT}&_=${Date.now()}`
+      const json = await getJson(url, HEADERS_EM_HIS, Math.min(settings.httpTimeoutMs, 6000))
+      const data = json?.data
+      if (data !== null && data !== undefined) {
+        const rows = normalizeDailyKlines(data.klines)
+        if (rows.length > 0) {
+          return { secid, name: typeof data.name === 'string' ? data.name : '', source: 'eastmoney', rows }
+        }
+      }
+    } catch (error) {
+      lastError = error
+    }
+    if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 300))
+  }
+  try {
+    return await fetchTencentDaily(settings, secid, limit)
+  } catch (error) {
+    if (lastError === undefined) throw error
+    throw new Error(`${describe(lastError)}; tencent: ${describe(error)}`)
+  }
 }
 
 async function dailyOf(settings, body) {

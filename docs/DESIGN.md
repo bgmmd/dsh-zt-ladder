@@ -139,7 +139,7 @@ for (const tab of LADDER) {                 // b2..b7
 | `/dsh-zt-ladder/api/timeline` | POST | `{ code: string, secid: string }` | timeline 结构 |
 | `/dsh-zt-ladder/api/meta` | POST | `{}` | `{ tradeDate, prevTradeDate, fetchedAt, sources: {em, xgb, ths} }` |
 | `/dsh-zt-ladder/api/sprint` | POST | `{}` | `{ ok, tradeDate, fetchedAt, gapPct, marketOpen, rows: [{ code, name, secid, price, pct, limitPrice, gapPct, boardLevel, boardLabel, prevLbc, reason, plates, industry, state: "sprint" }] }` |
-| `/dsh-zt-ladder/api/daily` | POST | `{ secid: string, limit?: 30..250 }` | `{ ok, secid, name, limit, fetchedAt, rows: [{ date, open, close, high, low, volume(手), amount, amplitude, pct, turnover }] }` |
+| `/dsh-zt-ladder/api/daily` | POST | `{ secid: string, limit?: 30..250 }` | `{ ok, secid, name, source: 'eastmoney' \| 'tencent', limit, fetchedAt, rows: [{ date, open, close, high, low, volume(手), amount, amplitude, pct, turnover }] }` |
 
 安全与健壮性（照抄已验证插件模式）：
 - 只接受同源 POST + `application/json`，body ≤ 128KB，拒绝跨站；
@@ -189,7 +189,7 @@ for (const tab of LADDER) {                 // b2..b7
 - 分时：241 分钟固定 X 轴；价格线 + 均价线 + 昨收虚线 + **每分钟成交量柱**；鼠标移入图内显示十字线，顶部读数条展示该分钟的时间 / 价格 / 均价 / 分钟成交量（单位：手）；y 轴按当日振幅自适应，
   上下 12% 留白；盘中只画到当前分钟。
 - 数据：`timeline` 接口，按 code 缓存 10s；浮窗可见时 15s 轮询；`mouseleave` 即销毁并清定时器。
-- 日K：浮窗顶部切到「日K」时按需请求 `/api/daily`（前复权、默认 120 日），Host 缓存 60s；蜡烛图红涨绿跌，叠加 MA5/10/20 与成交量柱；鼠标移动显示十字线和当日读数（日期 / 开高低收 / 涨跌幅 / 成交量 / 换手）；首尾标注日期，价格轴自适应。
+- 日K：浮窗顶部切到「日K」时按需请求 `/api/daily`（前复权、默认 120 日），Host 缓存 60s；东财历史接口失败自动切腾讯前复权日线兜底（腾讯源无换手，显示 —）；蜡烛图红涨绿跌，叠加 MA5/10/20 与成交量柱；鼠标移动显示十字线和当日读数（日期 / 开高低收 / 涨跌幅 / 成交量 / 换手）；首尾标注日期，价格轴自适应。
 - 源链路：腾讯 `ifzq.gtimg.cn` 分钟线 → 新浪分钟线 → 东财 trends2；Host 端同代码请求合并、
   最多 4 个并发，单源失败熔断 60s。客户端失败后自动重试一次，仍失败则保留旧曲线并标注"数据稍旧"。
 - 科创/北交所成交量单位为股、主板为手，Host 依成交额比例自适应，保证均价正确。
