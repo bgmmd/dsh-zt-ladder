@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { assembleLadder, formatYmd, isAuctionSeal, marketStatusOf, parseTencentMinute, resolveConfig, shortTime, sortTabRows, __internal } from '../index.js'
+import { assembleLadder, formatYmd, isAuctionSeal, limitPriceOf, limitRatioOf, marketStatusOf, parseTencentMinute, resolveConfig, shortTime, sortTabRows, sprintBoardLabel, __internal } from '../index.js'
 
 const settings = resolveConfig({ autoRefreshSec: 3 })
 
@@ -186,4 +186,25 @@ test('reason rows keep up to six theme tags for statistics', () => {
   })
   const row = rows.find((item) => item.code === '600010')
   assert.equal(row.plates.length, 6)
+})
+
+test('limit ratios follow the board and the ST flag', () => {
+  assert.equal(limitRatioOf('600000', '浦发银行'), 0.10)
+  assert.equal(limitRatioOf('000001', '平安银行'), 0.10)
+  assert.equal(limitRatioOf('300001', '特锐德'), 0.20)
+  assert.equal(limitRatioOf('688001', '华兴源创'), 0.20)
+  assert.equal(limitRatioOf('920001', '北交所样例'), 0.30)
+  assert.equal(limitRatioOf('600001', '*ST样例'), 0.05)
+  assert.equal(limitRatioOf('600002', 'ST样例'), 0.05)
+})
+
+test('limit price rounds to a cent and board labels cover the ladder', () => {
+  assert.equal(limitPriceOf(10, 0.10), 11)
+  assert.equal(limitPriceOf(10.05, 0.10), 11.06)
+  assert.equal(limitPriceOf(4.2, 0.05), 4.41)
+  assert.equal(sprintBoardLabel(1), '首板')
+  assert.equal(sprintBoardLabel(2), '二板')
+  assert.equal(sprintBoardLabel(3), '三板')
+  assert.equal(sprintBoardLabel(7), '七板+')
+  assert.equal(sprintBoardLabel(9), '七板+')
 })

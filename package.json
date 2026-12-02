@@ -1,7 +1,7 @@
 {
   "name": "dsh-zt-ladder",
-  "version": "0.3.0",
-  "description": "A-share consecutive limit-up ladder in the DSH session header: yesterday's candidates for every board level, today's promotion state (promoted / failed / broken), sortable, refreshable, with an intraday minute-line popover.",
+  "version": "0.4.0",
+  "description": "A-share consecutive limit-up ladder in the DSH session header: yesterday’s candidates for every board level, today’s promotion state (promoted / failed / broken), a 3-second sprint list of stocks approaching the limit price with board level and reasons, sortable and refreshable, with an intraday minute-line popover.",
   "type": "module",
   "private": true,
   "license": "MIT",

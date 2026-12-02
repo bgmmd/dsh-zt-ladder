@@ -69,11 +69,15 @@ export const inject = ['webServer']
 const calendarCache = { at: 0, dates: [] }
 const reasonCache = { at: 0, key: '', map: new Map() }
 const ladderCache = { at: 0, data: undefined }
+const sprintCache = { at: 0, data: undefined }
+const SPRINT_GAP_PCT = 1
+const SPRINT_LIMIT = 40
 const timelineCache = new Map()
 const timelineInflight = new Map()
 let timelineActive = 0
 const timelineWaiters = []
 let ladderInflight
+let sprintInflight
 /** Eastmoney's trends endpoint is skipped for a while after a socket reset. */
 let emTimelineBlockedUntil = 0
 /** Tencent's WAF answers 501 for a while after too many requests; back off. */
@@ -92,6 +96,7 @@ export function apply(ctx, config) {
     meta: () => metaOf(settings),
     search: (body) => searchOf(settings, body),
     watch: (body) => watchOf(settings, body),
+    sprint: () => sprintOf(settings),
   }
   for (const [action, run] of Object.entries(handlers)) {
     ctx.effect(
@@ -633,9 +638,132 @@ async function watchOf(settings, body) {
   }
 }
 
+/* ---------------------------------------------------------------------------
+ * Sprint (about to seal)
+ * ------------------------------------------------------------------------- */
+
+/** Daily price limit ratio: main 10%, ChiNext/STAR 20%, BSE 30%, main ST 5%. */
+export function limitRatioOf(code, name) {
+  const text = String(name ?? '')
+  if (/^(4|8|920)/.test(String(code))) return 0.30
+  if (/^(300|301|688|689)/.test(String(code))) return 0.20
+  if (/ST/i.test(text)) return 0.05
+  return 0.10
+}
+
+/** Exchange limit price: previous close × (1 + ratio), rounded to a cent. */
+export function limitPriceOf(prevClose, ratio) {
+  return Math.round(Number(prevClose) * (1 + Number(ratio)) * 100) / 100
+}
+
+/** `1` → 首板, `2` → 二板 … `7` → 七板+. */
+export function sprintBoardLabel(level) {
+  const value = Number(level)
+  if (!Number.isFinite(value) || value <= 1) return '首板'
+  return ['首板', '二板', '三板', '四板', '五板', '六板', '七板+'][Math.min(7, Math.round(value)) - 1]
+}
+
+/** Top gainers of the whole A-share market, enough to contain every near-limit stock. */
+async function fetchTopGainers(settings) {
+  const url = 'https://push2.eastmoney.com/api/qt/clist/get?pn=1&pz=200&po=1&np=1&fltt=2&invt=2&fid=f3'
+    + '&fs=m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048'
+    + '&fields=f2,f3,f12,f13,f14,f18,f100'
+  const json = await getJson(url, HEADERS_EM, settings.httpTimeoutMs)
+  return Array.isArray(json?.data?.diff) ? json.data.diff : []
+}
+
+/** Cached, single-flight sprint load. */
+async function sprintOf(settings) {
+  const now = Date.now()
+  if (sprintCache.data !== undefined && now - sprintCache.at < 2000) return sprintCache.data
+  if (sprintInflight !== undefined) return sprintInflight
+  sprintInflight = loadSprint(settings)
+    .then((data) => {
+      if (data?.ok === true) {
+        sprintCache.at = Date.now()
+        sprintCache.data = data
+      }
+      return data
+    })
+    .catch((error) => ({ ok: false, error: 'sprint', detail: describe(error) }))
+    .finally(() => {
+      sprintInflight = undefined
+    })
+  return sprintInflight
+}
+
+async function loadSprint(settings) {
+  const dates = await resolveDates(settings, Date.now())
+  const [todayPool, prevPool, gainers] = await Promise.all([
+    fetchPool(settings, dates.dataDate).catch(() => []),
+    fetchPool(settings, dates.prevDate).catch(() => []),
+    fetchTopGainers(settings),
+  ])
+  let reasonMap = new Map()
+  try {
+    reasonMap = await reasonMapOf(settings, dates)
+  } catch {
+    // Without reasons the list still works; reason/theme fall back to industry.
+  }
+
+  const todayCodes = new Set(todayPool.map((item) => String(item.c)))
+  const prevByCode = new Map(prevPool.map((item) => [String(item.c), item]))
+  const rows = []
+  for (const item of gainers) {
+    const code = String(item?.f12 ?? '')
+    if (!/^\d{6}$/.test(code) || todayCodes.has(code)) continue
+    if (!settings.includeBJ && /^(4|8|920)/.test(code)) continue
+    const price = Number(item?.f2)
+    const prevClose = Number(item?.f18)
+    if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(prevClose) || prevClose <= 0) continue
+    const name = String(item?.f14 ?? '')
+    const ratio = limitRatioOf(code, name)
+    const limitPrice = limitPriceOf(prevClose, ratio)
+    if (!(price < limitPrice)) continue
+    const gapPct = ((limitPrice - price) / prevClose) * 100
+    if (!(gapPct > 0 && gapPct <= SPRINT_GAP_PCT)) continue
+
+    const prev = prevByCode.get(code)
+    const prevLbc = prev !== undefined ? Number(prev.lbc) : 0
+    const level = Number.isFinite(prevLbc) && prevLbc > 0 ? Math.min(7, prevLbc + 1) : 1
+    const hit = reasonMap.get(code)
+    const reason = hit !== undefined && typeof hit.text === 'string'
+      ? truncate(hit.text, settings.maxReasonLength)
+      : ''
+    const plates = hit !== undefined && Array.isArray(hit.plates) ? hit.plates.slice(0, 2) : []
+    rows.push({
+      code,
+      name,
+      secid: `${Number(item?.f13) || 0}.${code}`,
+      price: round(price),
+      pct: round((price / prevClose - 1) * 100),
+      limitPrice,
+      gapPct: round(gapPct),
+      boardLevel: level,
+      boardLabel: sprintBoardLabel(level),
+      prevLbc: prevLbc > 0 ? prevLbc : undefined,
+      reason,
+      reasonSource: hit?.source,
+      plates,
+      industry: typeof item?.f100 === 'string' ? item.f100 : '',
+      state: 'sprint',
+      tab: 'sprint',
+    })
+  }
+  rows.sort((a, b) => a.gapPct - b.gapPct || b.pct - a.pct)
+  return {
+    ok: true,
+    tradeDate: formatYmd(dates.dataDate),
+    fetchedAt: Date.now(),
+    marketStatus: dates.marketStatus,
+    marketOpen: dates.marketOpen,
+    gapPct: SPRINT_GAP_PCT,
+    rows: rows.slice(0, SPRINT_LIMIT),
+  }
+}
+
 /**
  * One stock's intraday minute line.
- *
  * Tencent's JSON feed is primary (fast, carries the previous close and the
  * average); Sina's minute kline and Eastmoney's trends2 are fallbacks. A source
  * that starts refusing requests (Tencent WAF 501, Eastmoney socket reset) is
@@ -1043,4 +1171,4 @@ function describe(error) {
 }
 
 /** Exposed for tests: the level table, defaults and market-phase rule. */
-export const __internal = { LEVELS, DEFAULTS, marketStatusOf }
+export const __internal = { LEVELS, DEFAULTS, marketStatusOf, limitRatioOf, limitPriceOf, sprintBoardLabel }

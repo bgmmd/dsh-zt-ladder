@@ -44,6 +44,15 @@ window.__ModuleLoader__.load({
       'tab.b6': '六板',
       'tab.b7': '七板+',
       'tab.watch': '自选',
+      'tab.sprint': '冲刺涨停',
+      'status.sprint': '冲刺',
+      'sprint.note': '距涨停 ≤ {gap}% · 每 3 秒刷新',
+      'sprint.empty': '暂无接近涨停的股票',
+      'sprint.error': '冲刺列表加载失败',
+      'sprint.limit': '距涨停',
+      'sprint.noReason': '暂未涨停',
+      'sprint.count': '共 {count} 只',
+      'float.toLimit': '距涨停 {gap}%',
       'watch.placeholder': '输入代码/名称添加自选',
       'watch.add': '添加',
       'watch.empty': '暂无自选股票，输入代码或名称添加',
@@ -142,6 +151,15 @@ window.__ModuleLoader__.load({
       'tab.b6': '6th',
       'tab.b7': '7th+',
       'tab.watch': 'Watchlist',
+      'tab.sprint': 'Sprint',
+      'status.sprint': 'sprint',
+      'sprint.note': 'Within {gap}% of limit · refreshed every 3s',
+      'sprint.empty': 'No stock is near the limit price',
+      'sprint.error': 'Failed to load the sprint list',
+      'sprint.limit': 'To limit',
+      'sprint.noReason': 'not sealed yet',
+      'sprint.count': '{count} stocks',
+      'float.toLimit': '{gap}% to limit',
       'watch.placeholder': 'Add by code or name',
       'watch.add': 'Add',
       'watch.empty': 'No watchlist stocks yet. Add one by code or name.',
@@ -488,6 +506,8 @@ window.__ModuleLoader__.load({
       const [watchQuotes, setWatchQuotes] = React.useState({})
       const [watchQuery, setWatchQuery] = React.useState('')
       const [watchResults, setWatchResults] = React.useState([])
+      const [sprintRows, setSprintRows] = React.useState([])
+      const [sprintError, setSprintError] = React.useState(undefined)
       const hoverTimer = React.useRef(0)
       const failures = React.useRef(0)
       const panelRef = React.useRef(null)
@@ -605,6 +625,33 @@ window.__ModuleLoader__.load({
         })
       }, [watchQuotes])
 
+      const loadSprint = React.useCallback(async () => {
+        try {
+          const result = await post('sprint', {})
+          if (result?.ok === true) {
+            setSprintRows(Array.isArray(result.rows) ? result.rows : [])
+            setSprintError(undefined)
+          } else {
+            setSprintError(result?.error ?? 'sprint')
+          }
+        } catch {
+          setSprintError('network')
+        }
+      }, [])
+
+      React.useEffect(() => {
+        void loadSprint()
+      }, [loadSprint])
+
+      React.useEffect(() => {
+        if (tab !== 'sprint') return undefined
+        void loadSprint()
+        const timer = window.setInterval(() => {
+          if (document.visibilityState === 'visible') void loadSprint()
+        }, 3000)
+        return () => window.clearInterval(timer)
+      }, [tab, loadSprint])
+
       const position = React.useMemo(() => {
         const anchor = props.anchor
         const viewport = window.innerWidth
@@ -643,7 +690,11 @@ window.__ModuleLoader__.load({
         setThemeFilter(undefined)
         setThemeQuery(value)
       }
-      const displayTabs = [...tabs, { key: 'watch', count: watch.length }]
+      const displayTabs = [
+        ...tabs,
+        { key: 'sprint', count: sprintRows.length },
+        { key: 'watch', count: watch.length },
+      ]
 
       function addWatch(item) {
         const code = String(item?.code ?? '')
@@ -718,7 +769,16 @@ window.__ModuleLoader__.load({
           h(TabBar, { t, tabs: displayTabs, active: tab, onSelect: (key) => { setTab(key); storeTab(key); setHover(undefined); clearThemeFilter() } }),
           tab === 'watch'
             ? watchView
-            : h(React.Fragment, null,
+            : tab === 'sprint'
+              ? h(SprintView, {
+                t,
+                rows: sprintRows,
+                error: sprintError,
+                gap: 1,
+                onHover: onSprintHover,
+                onLeave: onRowLeave,
+              })
+              : h(React.Fragment, null,
               showThemeStats
                 ? h(ThemeStats, {
                   t,
@@ -819,6 +879,21 @@ window.__ModuleLoader__.load({
         if (next instanceof Element && next.closest('.dsh-zt-float') !== null) return
         setHover(undefined)
       }
+
+      /** Hover intent for the sprint table; its rows are not part of ladder.rows. */
+      function onSprintHover(event) {
+        const rowEl = event.target instanceof Element ? event.target.closest('.dsh-zt-sprint__row') : null
+        if (rowEl === null) return
+        const code = rowEl.getAttribute('data-code')
+        if (code === null) return
+        if (hover !== undefined && hover.row.code === code) return
+        window.clearTimeout(hoverTimer.current)
+        const rect = rowEl.getBoundingClientRect()
+        hoverTimer.current = window.setTimeout(() => {
+          const row = sprintRows.find((item) => item.code === code)
+          if (row !== undefined) setHover({ row, rect })
+        }, HOVER_DELAY_MS)
+      }
     }
 
     /** Theme heat strip above the table for the first three tabs. */
@@ -913,6 +988,56 @@ window.__ModuleLoader__.load({
             })))
     }
 
+    function SprintView({ t, rows, error, gap, onHover, onLeave }) {
+      return h('div', {
+        className: 'dsh-zt-sprintview',
+        onMouseOver: onHover,
+        onMouseLeave: onLeave,
+      },
+      h('div', { className: 'dsh-zt-sprint__bar' },
+        h('span', { className: 'dsh-zt-sprint__note' }, tx(t, 'sprint.note', { gap: Number(gap ?? 1) })),
+        h('span', { className: 'dsh-zt-sprint__spacer' }),
+        h('span', { className: 'dsh-zt-sprint__count num' }, tx(t, 'sprint.count', { count: rows.length }))),
+      error !== undefined && rows.length === 0
+        ? h('div', { className: 'dsh-zt-emptyfilter' }, tx(t, 'sprint.error'))
+        : null,
+      rows.length === 0
+        ? h('div', { className: 'dsh-zt-emptyfilter' }, tx(t, 'sprint.empty'))
+        : h('div', { className: 'dsh-zt-sprint' },
+          h('div', { className: 'dsh-zt-sprint__row dsh-zt-sprint__head' },
+            h('span', null, tx(t, 'col.name')),
+            h('span', { className: 'r' }, tx(t, 'col.price')),
+            h('span', { className: 'r' }, tx(t, 'col.pct')),
+            h('span', { className: 'r' }, tx(t, 'sprint.limit')),
+            h('span', null, tx(t, 'col.reason'))),
+          rows.map((row) => {
+            const themes = Array.isArray(row.plates) ? row.plates.slice(0, 2) : []
+            if (themes.length === 0 && row.industry) themes.push(row.industry)
+            const reasonText = row.reason || tx(t, 'sprint.noReason')
+            return h('div', {
+              key: row.code,
+              className: 'dsh-zt-sprint__row',
+              'data-code': row.code,
+            },
+            h('div', { className: 'dsh-zt-sprint__stock' },
+              h('span', { className: 'dsh-zt-sprint__name' }, row.name),
+              h('span', { className: 'dsh-zt-sprint__code num' }, row.code),
+              h('span', { className: 'dsh-zt-sprint__board' }, row.boardLabel)),
+            h('span', { className: 'dsh-zt-sprint__price num' }, Number(row.price).toFixed(2)),
+            h('span', { className: `dsh-zt-sprint__pct dsh-zt-pct num is-${pctClass(row.pct)}` }, pctText(row.pct)),
+            h('span', {
+              className: 'dsh-zt-sprint__gap num',
+              title: Number.isFinite(Number(row.limitPrice)) ? `涨停价 ${Number(row.limitPrice).toFixed(2)}` : undefined,
+            }, `${Number(row.gapPct).toFixed(2)}%`),
+            h('div', { className: 'dsh-zt-sprint__reason' },
+              themes.map((theme) => h('span', { key: theme, className: 'dsh-zt-tag' }, theme)),
+              h('span', {
+                className: `dsh-zt-sprint__reason-text${row.reason ? '' : ' is-muted'}`,
+                title: row.reason || undefined,
+              }, reasonText)))
+          })))
+    }
+
     /** Panel shell with the anchor geometry. */
     const PanelShell = React.forwardRef(function PanelShell(props, ref) {
       const setRef = (node) => {
@@ -961,7 +1086,9 @@ window.__ModuleLoader__.load({
         tabs.map((tab) => {
           const isActive = tab.key === active
           const isWatch = tab.key === 'watch'
-          const zero = isWatch ? (tab.count ?? 0) === 0 : tab.key !== 'b1' && tab.promoted === 0
+          const isSprint = tab.key === 'sprint'
+          const isSynthetic = isWatch || isSprint
+          const zero = isSynthetic ? (tab.count ?? 0) === 0 : tab.key !== 'b1' && tab.promoted === 0
           return h('button', {
             key: tab.key,
             type: 'button',
@@ -970,9 +1097,9 @@ window.__ModuleLoader__.load({
             className: `dsh-zt-tab${isActive ? ' is-active' : ''}`,
             onClick: () => onSelect(tab.key),
           },
-          h('span', null, tx(t, isWatch ? 'tab.watch' : `tab.${tab.key}`)),
+          h('span', null, tx(t, isWatch ? 'tab.watch' : isSprint ? 'tab.sprint' : `tab.${tab.key}`)),
           h('span', { className: `dsh-zt-tab__count num${zero ? ' is-zero' : ''}` },
-            isWatch
+            isSynthetic
               ? String(tab.count ?? 0)
               : tab.key === 'b1'
                 ? String(tab.candidates)
@@ -1183,13 +1310,20 @@ window.__ModuleLoader__.load({
       }
       const onChartLeave = () => setHoverIndex(undefined)
 
-      const chip = row.state === 'promoted'
-        ? tx(t, 'status.promoted')
-        : row.state === 'broken' ? tx(t, 'status.broken') : tx(t, 'status.failed')
-      const chipClass = row.state === 'promoted' ? 'is-promoted' : row.state === 'broken' ? 'is-broken' : 'is-failed'
-      const meta = isPromoted(row)
-        ? `${tx(t, 'float.seal')} ${row.fbt ?? '—'} · ${tx(t, 'float.fund')} ${money(row.fund)}`
-        : `${tx(t, 'float.yesterday', { n: row.prevLbc ?? 0 })} · ${tx(t, 'float.today')} ${pctText(row.pct)}`
+      const isSprint = row.state === 'sprint'
+      const chip = isSprint
+        ? tx(t, 'status.sprint')
+        : row.state === 'promoted'
+          ? tx(t, 'status.promoted')
+          : row.state === 'broken' ? tx(t, 'status.broken') : tx(t, 'status.failed')
+      const chipClass = isSprint
+        ? 'is-sprint'
+        : row.state === 'promoted' ? 'is-promoted' : row.state === 'broken' ? 'is-broken' : 'is-failed'
+      const meta = isSprint
+        ? `${row.boardLabel ?? tx(t, 'col.board')} · ${tx(t, 'float.toLimit', { gap: Number(row.gapPct ?? 0).toFixed(2) })}`
+        : isPromoted(row)
+          ? `${tx(t, 'float.seal')} ${row.fbt ?? '—'} · ${tx(t, 'float.fund')} ${money(row.fund)}`
+          : `${tx(t, 'float.yesterday', { n: row.prevLbc ?? 0 })} · ${tx(t, 'float.today')} ${pctText(row.pct)}`
 
       const ro = (label, value, className) => h('span', { className: 'dsh-zt-float__ro' },
         h('span', { className: 'dsh-zt-float__ro-label' }, label),
@@ -1579,6 +1713,48 @@ window.__ModuleLoader__.load({
   color: var(--dsw-alias-label-secondary, #6b7280); font-size: 12px; cursor: pointer;
 }
 .dsh-zt-watch__remove:hover { background: var(--dsw-alias-bg-layer-2, #eef0f4); color: var(--dsw-alias-label-primary, #1d2129); }
+
+.dsh-zt-sprintview { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; padding: 10px 14px 0; }
+.dsh-zt-sprint__bar { display: flex; align-items: center; gap: 8px; flex: none; font-size: 11px; color: var(--dsw-alias-label-secondary, #6b7280); }
+.dsh-zt-sprint__note { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dsh-zt-sprint__spacer { flex: 1; }
+.dsh-zt-sprint__count { font-size: 11px; color: var(--dsw-alias-label-secondary, #6b7280); white-space: nowrap; }
+.dsh-zt-sprint { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; border-top: 1px solid var(--dsw-alias-border-l1, #e4e6eb); }
+.dsh-zt-sprint__row {
+  display: grid; grid-template-columns: 200px 64px 72px 72px minmax(0, 1fr);
+  align-items: center; gap: 8px; height: 42px; padding: 0 4px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1, #e4e6eb);
+}
+.dsh-zt-sprint__row > * { min-width: 0; }
+.dsh-zt-sprint__row:not(.dsh-zt-sprint__head):hover { background: var(--dsw-alias-bg-layer-2, #eef0f4); }
+.dsh-zt-sprint__head {
+  height: 30px; font-size: 10px; color: var(--dsw-alias-label-secondary, #6b7280);
+  position: sticky; top: 0; z-index: 1; background: var(--dsw-alias-bg-layer-1, #fff);
+}
+.dsh-zt-sprint__stock { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.dsh-zt-sprint__name {
+  font-size: 12.5px; font-weight: 600; color: var(--dsw-alias-label-primary, #1d2129);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.dsh-zt-sprint__code { font-size: 10px; color: var(--dsw-alias-label-secondary, #6b7280); }
+.dsh-zt-sprint__board {
+  flex: none; font-size: 9px; line-height: 1; padding: 2px 5px; border-radius: 3px;
+  color: var(--dsw-alias-state-warn-primary, #d97706); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d97706) 12%, transparent);
+}
+.dsh-zt-sprint__price { text-align: right; font-size: 12px; color: var(--dsw-alias-label-primary, #1d2129); }
+.dsh-zt-sprint__pct { text-align: right; font-size: 12px; }
+.dsh-zt-sprint__gap { text-align: right; font-size: 11.5px; color: var(--dsw-alias-state-warn-primary, #d97706); font-variant-numeric: tabular-nums; }
+.dsh-zt-sprint__reason { display: flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; }
+.dsh-zt-sprint__reason .dsh-zt-tag { flex: none; }
+.dsh-zt-sprint__reason-text {
+  flex: 1; min-width: 0; font-size: 10.5px; color: var(--dsw-alias-label-secondary, #6b7280);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.dsh-zt-sprint__reason-text.is-muted { opacity: .55; }
+.dsh-zt-chip.is-sprint {
+  color: var(--dsw-alias-brand-primary, #4d6bfe);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary, #4d6bfe) 14%, transparent);
+}
 
 .dsh-zt-toolbar {
   display: flex; align-items: center; gap: 8px; padding: 7px 14px; flex: none;
