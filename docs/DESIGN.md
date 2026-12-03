@@ -14,7 +14,7 @@
 └──────────────────────────┼───────────────────────────────────────────────────┘
                            ▼
 ┌──────────────────────── DSH Host（Node） ────────────────────────────────────┐
-│  ctx.webServer.register 三条 exact 路由                                       │
+│  ctx.webServer.register 多条 exact 路由                                      │
 │   ladder   → 今日池 + 昨日池 + 炸板池 + 灰票行情 + 原因，按 tab 组装          │
 │   timeline → 单只股票当日分时                                                  │
 │   meta     → 交易日、数据时间、数据源健康                                       │
@@ -139,6 +139,7 @@ for (const tab of LADDER) {                 // b2..b7
 | `/dsh-zt-ladder/api/timeline` | POST | `{ code: string, secid: string }` | timeline 结构 |
 | `/dsh-zt-ladder/api/meta` | POST | `{}` | `{ tradeDate, prevTradeDate, fetchedAt, sources: {em, xgb, ths} }` |
 | `/dsh-zt-ladder/api/sprint` | POST | `{}` | `{ ok, tradeDate, fetchedAt, gapPct, marketOpen, rows: [{ code, name, secid, price, pct, limitPrice, gapPct, boardLevel, boardLabel, prevLbc, reason, plates, industry, state: "sprint" }] }` |
+| `/dsh-zt-ladder/api/limitdown` | POST | `{}` | `{ ok, tradeDate, fetchedAt, marketStatus, marketOpen, stats: { sealed, opened, total }, rows: [{ code, name, secid, price, pct, days, openCount, sealFund, lastSeal, amount, turnover, industry, sealed, state: "limitdown" }] }` |
 | `/dsh-zt-ladder/api/daily` | POST | `{ secid: string, limit?: 30..250 }` | `{ ok, secid, name, source: 'eastmoney' \| 'tencent', limit, fetchedAt, rows: [{ date, open, close, high, low, volume(手), amount, amplitude, pct, turnover }] }` |
 
 安全与健壮性（照抄已验证插件模式）：
@@ -152,6 +153,7 @@ for (const tab of LADDER) {                 // b2..b7
 |---|---|---|
 | 今日涨停池 + 炸板池 + 灰票行情 | 5s | 用户点刷新且 TTL 已过 |
 | 冲刺涨停榜（涨幅榜 + 距离排序） | 2s | 冲刺 tab 每 3s 轮询 |
+| 跌停池（当前封死 + 当日 seen 累计） | 2s | 跌停池 tab 每 3s 轮询 |
 | 昨日涨停池 | 10min（当日不变） | 跨交易日 |
 | 分时 | 10s | 浮窗停留 15s 自动重取 |
 | 日K（前复权，120 日） | 60s | 切换日K时按需拉取 |
@@ -185,6 +187,7 @@ for (const tab of LADDER) {                 // b2..b7
 - 分时卡片 300px 宽、日K 卡片 600×460（随视图切换并重新夹取位置）：头部（名称/代码/状态/现价/涨跌幅）→「分时 / 日K」切换（日K 右侧带缩放提示/复位）→ 图表 → 图例 → 底部（封板信息或昨日板数）。分时仍为内联 SVG；日K 为内联打包的 KLineChart canvas（约 240KB）。
 - 自选 tab：`/api/search` 代理东财 suggest（代码/名称/拼音 → code/name/secid），`/api/watch` 批量拉 ulist 报价；自选数组存 localStorage，3 秒刷新现价/涨跌幅；悬停任意自选行复用分时浮窗，头部标注「自选 · 今日涨跌幅」。
 - 冲刺涨停 tab：`/api/sprint` 每 3 秒拉取涨幅榜；Host 过滤「现价 < 涨停价且距涨停 ≤4%」并排除今日已涨停；板级取昨日连板 +1（无记录为首板）；原因/题材来自当日/昨日原因表，行业兜底；表格显示名称/代码、板级标签、价格、涨跌幅、距涨停、原因题材；悬停复用分时浮窗，头部标注「冲刺涨停 · 距涨停 x%」。
+- 跌停池 tab：`/api/limitdown` 每 3 秒拉取东财 `getTopicDTPool`（`sort=fund:asc`），Host 内存维护当日 `seen` 集合：当前池中的标 `sealed:true`，离开池的标 `sealed:false`（开板）并用 `/api/watch` 同类报价补最新价/涨跌幅；返回按封死、连跌天数、开板次数排序；跨交易日自动清空 seen。表格显示名称/代码、封死/开板、现价、涨跌幅、连续跌停、开板次数、封单/最后封板、行业；悬停复用分时浮窗，头部标注封死/开板与连跌。口径限制：插件启动前已开板回升的股票无法追溯。
 - 题材统计（首板/二板/三板）：tab 下方按 `plates` 汇总今日涨停家数，行业兜底；点击题材筛选表格，输入框搜索题材/原因；只统计已涨停（首板 sealed / 二板以上 promoted），未晋级仅作为候选展示。
 - 分时：241 分钟固定 X 轴；价格线 + 均价线 + 昨收虚线 + **每分钟成交量柱**；鼠标移入图内显示十字线，顶部读数条展示该分钟的时间 / 价格 / 均价 / 分钟成交量（单位：手）；y 轴按当日振幅自适应，
   上下 12% 留白；盘中只画到当前分钟。

@@ -73,6 +73,8 @@ const ladderCache = { at: 0, data: undefined }
 const sprintCache = { at: 0, data: undefined }
 const SPRINT_GAP_PCT = 4
 const SPRINT_LIMIT = 40
+const limitDownCache = { date: '', at: 0, data: undefined, seen: new Map() }
+let limitDownInflight
 const timelineCache = new Map()
 const timelineInflight = new Map()
 const dailyCache = new Map()
@@ -100,6 +102,7 @@ export function apply(ctx, config) {
     search: (body) => searchOf(settings, body),
     watch: (body) => watchOf(settings, body),
     sprint: () => sprintOf(settings),
+    limitdown: () => limitDownOf(settings),
     daily: (body) => dailyOf(settings, body),
   }
   for (const [action, run] of Object.entries(handlers)) {
@@ -766,6 +769,121 @@ async function loadSprint(settings) {
   }
 }
 
+/* ---------------------------------------------------------------------------
+ * Limit-down pool
+ * ------------------------------------------------------------------------- */
+
+/** Map one Eastmoney DT-pool row; `p` is scaled by 1000. */
+export function limitDownRowOf(item) {
+  const code = String(item?.c ?? '')
+  if (!/^\d{6}$/.test(code)) return undefined
+  const price = Number(item?.p)
+  const pct = Number(item?.zdp)
+  return {
+    code,
+    name: String(item?.n ?? ''),
+    market: Number(item?.m) || 0,
+    secid: `${Number(item?.m) || 0}.${code}`,
+    price: Number.isFinite(price) ? round(price / 1000) : undefined,
+    pct: Number.isFinite(pct) ? round(pct) : undefined,
+    days: Number(item?.days) > 0 ? Number(item.days) : 0,
+    openCount: Number(item?.oc) > 0 ? Number(item.oc) : 0,
+    sealFund: Number(item?.fund) > 0 ? Number(item.fund) : undefined,
+    lastSeal: shortTime(Number(item?.lbt)),
+    amount: Number(item?.amount) > 0 ? Number(item.amount) : undefined,
+    turnover: Number(item?.hs) > 0 ? round(item.hs) : undefined,
+    industry: typeof item?.hybk === 'string' ? item.hybk : '',
+    state: 'limitdown',
+    tab: 'limitdown',
+    sealed: true,
+  }
+}
+
+/** Current limit-down pool snapshot for one trade date. */
+async function fetchDtPool(settings, date) {
+  const url = `https://push2ex.eastmoney.com/getTopicDTPool?ut=${EM_UT}&dpt=wz.ztzt&Pageindex=0&pagesize=200&sort=fund%3Aasc&date=${date}`
+  const json = await getJson(url, HEADERS_EM, settings.httpTimeoutMs)
+  return Array.isArray(json?.data?.pool) ? json.data.pool : []
+}
+
+/** Cached, single-flight limit-down load with a per-day "ever seen" memory. */
+async function limitDownOf(settings) {
+  const now = Date.now()
+  const dates = await resolveDates(settings, now)
+  if (limitDownCache.date !== dates.dataDate) {
+    limitDownCache.date = dates.dataDate
+    limitDownCache.at = 0
+    limitDownCache.data = undefined
+    limitDownCache.seen = new Map()
+  }
+  if (limitDownCache.data !== undefined && now - limitDownCache.at < 2000) return limitDownCache.data
+  if (limitDownInflight !== undefined) return limitDownInflight
+  limitDownInflight = loadLimitDown(settings, dates)
+    .then((data) => {
+      if (data?.ok === true) {
+        limitDownCache.at = Date.now()
+        limitDownCache.data = data
+      }
+      return data
+    })
+    .catch((error) => ({ ok: false, error: 'limitdown', detail: describe(error) }))
+    .finally(() => {
+      limitDownInflight = undefined
+    })
+  return limitDownInflight
+}
+
+async function loadLimitDown(settings, dates) {
+  const pool = await fetchDtPool(settings, dates.dataDate)
+  const currentCodes = new Set()
+  for (const item of pool) {
+    const row = limitDownRowOf(item)
+    if (row === undefined || (!settings.includeBJ && /^(4|8|920)/.test(row.code))) continue
+    currentCodes.add(row.code)
+    const previous = limitDownCache.seen.get(row.code)
+    if (previous !== undefined) {
+      limitDownCache.seen.set(row.code, { ...previous, ...row, firstSeen: previous.firstSeen })
+    } else {
+      limitDownCache.seen.set(row.code, { ...row, firstSeen: Date.now() })
+    }
+  }
+
+  for (const row of limitDownCache.seen.values()) row.sealed = currentCodes.has(row.code)
+
+  const opened = [...limitDownCache.seen.values()].filter((row) => !row.sealed)
+  if (opened.length > 0) {
+    try {
+      const quotes = await fetchQuotes(settings, opened.map((row) => row.secid))
+      for (const row of opened) {
+        const quote = quotes.get(row.code)
+        if (quote !== undefined) {
+          row.price = quote.price
+          row.pct = quote.pct
+        }
+      }
+    } catch {
+      // Opened rows keep their last sealed price; the next tick retries.
+    }
+  }
+
+  const rows = [...limitDownCache.seen.values()]
+    .sort((a, b) => Number(b.sealed) - Number(a.sealed)
+      || b.days - a.days
+      || a.openCount - b.openCount
+      || (a.pct ?? 0) - (b.pct ?? 0))
+    .slice(0, 200)
+  const sealedCount = rows.filter((row) => row.sealed).length
+  return {
+    ok: true,
+    tradeDate: formatYmd(dates.dataDate),
+    fetchedAt: Date.now(),
+    marketStatus: dates.marketStatus,
+    marketOpen: dates.marketOpen,
+    stats: { sealed: sealedCount, opened: rows.length - sealedCount, total: rows.length },
+    rows,
+  }
+}
+
 /**
  * One stock's intraday minute line.
  * Tencent's JSON feed is primary (fast, carries the previous close and the
@@ -1314,4 +1432,4 @@ function describe(error) {
 }
 
 /** Exposed for tests: the level table, defaults and market-phase rule. */
-export const __internal = { LEVELS, DEFAULTS, marketStatusOf, limitRatioOf, limitPriceOf, sprintBoardLabel }
+export const __internal = { LEVELS, DEFAULTS, marketStatusOf, limitRatioOf, limitPriceOf, sprintBoardLabel, limitDownRowOf }

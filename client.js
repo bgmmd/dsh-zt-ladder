@@ -48,8 +48,24 @@ window.__ModuleLoader__.load({
       'tab.b7': '七板+',
       'tab.watch': '自选',
       'tab.sprint': '冲刺涨停',
+      'tab.limitdown': '跌停池',
       'status.sprint': '冲刺',
       'status.watch': '自选',
+      'status.limitdown': '跌停',
+      'status.sealed': '封死',
+      'status.opened': '开板',
+      'limitdown.note': '盘中触及跌停 · 每 3 秒刷新',
+      'limitdown.count': '共 {count} 只',
+      'limitdown.stats': '封死 {sealed} · 开板 {opened}',
+      'limitdown.empty': '今日暂未出现跌停股',
+      'limitdown.error': '跌停池加载失败',
+      'limitdown.days': '{n} 天',
+      'limitdown.daysHead': '连续跌停',
+      'limitdown.openHead': '开板',
+      'limitdown.openCount': '{n} 次',
+      'limitdown.seal': '封单',
+      'limitdown.lastSeal': '最后封板',
+      'limitdown.industry': '行业',
       'sprint.note': '距涨停 ≤ {gap}% · 每 3 秒刷新',
       'sprint.empty': '暂无接近涨停的股票',
       'sprint.error': '冲刺列表加载失败',
@@ -150,6 +166,7 @@ window.__ModuleLoader__.load({
       'readout.change': '涨跌',
       'readout.turnover': '换手',
       'unit.lots': '手',
+      'unit.yuan': '元',
     }
 
     const en = {
@@ -171,8 +188,24 @@ window.__ModuleLoader__.load({
       'tab.b7': '7th+',
       'tab.watch': 'Watchlist',
       'tab.sprint': 'Sprint',
+      'tab.limitdown': 'Limit-down',
       'status.sprint': 'sprint',
       'status.watch': 'watch',
+      'status.limitdown': 'limit-down',
+      'status.sealed': 'sealed',
+      'status.opened': 'opened',
+      'limitdown.note': 'Touched limit-down · refreshed every 3s',
+      'limitdown.count': '{count} stocks',
+      'limitdown.stats': 'sealed {sealed} · opened {opened}',
+      'limitdown.empty': 'No limit-down stock yet today',
+      'limitdown.error': 'Failed to load the limit-down pool',
+      'limitdown.days': '{n}d',
+      'limitdown.daysHead': 'Streak',
+      'limitdown.openHead': 'Opened',
+      'limitdown.openCount': '{n}x',
+      'limitdown.seal': 'Queue',
+      'limitdown.lastSeal': 'Last seal',
+      'limitdown.industry': 'Industry',
       'sprint.note': 'Within {gap}% of limit · refreshed every 3s',
       'sprint.empty': 'No stock is near the limit price',
       'sprint.error': 'Failed to load the sprint list',
@@ -273,6 +306,7 @@ window.__ModuleLoader__.load({
       'readout.change': 'Chg',
       'readout.turnover': 'Turn',
       'unit.lots': 'lots',
+      'unit.yuan': 'CNY',
     }
 
     /** Flat lookup plus `{token}` interpolation (DSH locale has no params). */
@@ -544,6 +578,9 @@ window.__ModuleLoader__.load({
       const [sprintRows, setSprintRows] = React.useState([])
       const [sprintGap, setSprintGap] = React.useState(4)
       const [sprintError, setSprintError] = React.useState(undefined)
+      const [limitDownRows, setLimitDownRows] = React.useState([])
+      const [limitDownStats, setLimitDownStats] = React.useState({ sealed: 0, opened: 0, total: 0 })
+      const [limitDownError, setLimitDownError] = React.useState(undefined)
       const hoverTimer = React.useRef(0)
       const failures = React.useRef(0)
       const panelRef = React.useRef(null)
@@ -689,6 +726,34 @@ window.__ModuleLoader__.load({
         return () => window.clearInterval(timer)
       }, [tab, loadSprint])
 
+      const loadLimitDown = React.useCallback(async () => {
+        try {
+          const result = await post('limitdown', {})
+          if (result?.ok === true) {
+            setLimitDownRows(Array.isArray(result.rows) ? result.rows : [])
+            setLimitDownStats(result.stats ?? { sealed: 0, opened: 0, total: 0 })
+            setLimitDownError(undefined)
+          } else {
+            setLimitDownError(result?.error ?? 'limitdown')
+          }
+        } catch {
+          setLimitDownError('network')
+        }
+      }, [])
+
+      React.useEffect(() => {
+        void loadLimitDown()
+      }, [loadLimitDown])
+
+      React.useEffect(() => {
+        if (tab !== 'limitdown') return undefined
+        void loadLimitDown()
+        const timer = window.setInterval(() => {
+          if (document.visibilityState === 'visible') void loadLimitDown()
+        }, 3000)
+        return () => window.clearInterval(timer)
+      }, [tab, loadLimitDown])
+
       const position = React.useMemo(() => {
         const anchor = props.anchor
         const viewport = window.innerWidth
@@ -729,6 +794,7 @@ window.__ModuleLoader__.load({
       }
       const displayTabs = [
         ...tabs,
+        { key: 'limitdown', count: limitDownRows.length },
         { key: 'sprint', count: sprintRows.length },
         { key: 'watch', count: watch.length },
       ]
@@ -801,6 +867,15 @@ window.__ModuleLoader__.load({
         onLeave: onRowLeave,
       })
 
+      const limitDownView = h(LimitDownView, {
+        t,
+        rows: limitDownRows,
+        stats: limitDownStats,
+        error: limitDownError,
+        onHover: onLimitDownHover,
+        onLeave: onRowLeave,
+      })
+
       return ReactDOM.createPortal(
         h(PanelShell, { t, position, onClose: closePanel, panelRef },
           h(PanelHead, { t, ladder, marketLabel, stats: ladder.stats, onClose: closePanel }),
@@ -817,7 +892,9 @@ window.__ModuleLoader__.load({
                 onHover: onSprintHover,
                 onLeave: onRowLeave,
               })
-              : h(React.Fragment, null,
+              : tab === 'limitdown'
+                ? limitDownView
+                : h(React.Fragment, null,
               showThemeStats
                 ? h(ThemeStats, {
                   t,
@@ -930,6 +1007,21 @@ window.__ModuleLoader__.load({
         const rect = rowEl.getBoundingClientRect()
         hoverTimer.current = window.setTimeout(() => {
           const row = sprintRows.find((item) => item.code === code)
+          if (row !== undefined) setHover({ row, rect })
+        }, HOVER_DELAY_MS)
+      }
+
+      /** Hover intent for the limit-down pool. */
+      function onLimitDownHover(event) {
+        const rowEl = event.target instanceof Element ? event.target.closest('.dsh-zt-limitdown__row') : null
+        if (rowEl === null) return
+        const code = rowEl.getAttribute('data-code')
+        if (code === null) return
+        if (hover !== undefined && hover.row.code === code) return
+        window.clearTimeout(hoverTimer.current)
+        const rect = rowEl.getBoundingClientRect()
+        hoverTimer.current = window.setTimeout(() => {
+          const row = limitDownRows.find((item) => item.code === code)
           if (row !== undefined) setHover({ row, rect })
         }, HOVER_DELAY_MS)
       }
@@ -1114,6 +1206,60 @@ window.__ModuleLoader__.load({
           })))
     }
 
+    /** Today's limit-down pool: current seals plus names that opened later. */
+    function LimitDownView({ t, rows, stats, error, onHover, onLeave }) {
+      const sealed = Number(stats?.sealed) || rows.filter((row) => row.sealed).length
+      const opened = Number.isFinite(Number(stats?.opened)) ? Number(stats.opened) : rows.length - sealed
+      return h('div', {
+        className: 'dsh-zt-limitdownview',
+        onMouseOver: onHover,
+        onMouseLeave: onLeave,
+      },
+      h('div', { className: 'dsh-zt-limitdown__bar' },
+        h('span', { className: 'dsh-zt-limitdown__note' }, tx(t, 'limitdown.note')),
+        h('span', { className: 'dsh-zt-limitdown__spacer' }),
+        h('span', { className: 'dsh-zt-limitdown__stats num' }, tx(t, 'limitdown.stats', { sealed, opened })),
+        h('span', { className: 'dsh-zt-limitdown__count num' }, tx(t, 'limitdown.count', { count: rows.length }))),
+      error !== undefined && rows.length === 0
+        ? h('div', { className: 'dsh-zt-emptyfilter' }, tx(t, 'limitdown.error'))
+        : null,
+      rows.length === 0
+        ? h('div', { className: 'dsh-zt-emptyfilter' }, tx(t, 'limitdown.empty'))
+        : h('div', { className: 'dsh-zt-limitdown' },
+          h('div', { className: 'dsh-zt-limitdown__row dsh-zt-limitdown__head' },
+            h('span', null, tx(t, 'col.name')),
+            h('span', { className: 'r' }, tx(t, 'col.price')),
+            h('span', { className: 'r' }, tx(t, 'col.pct')),
+            h('span', { className: 'r' }, tx(t, 'limitdown.daysHead')),
+            h('span', { className: 'r' }, tx(t, 'limitdown.openHead')),
+            h('span', null, tx(t, 'limitdown.seal')),
+            h('span', null, tx(t, 'limitdown.industry'))),
+          rows.map((row) => h('div', {
+            key: row.code,
+            className: `dsh-zt-limitdown__row${row.sealed ? ' is-sealed' : ' is-opened'}`,
+            'data-code': row.code,
+          },
+          h('div', { className: 'dsh-zt-limitdown__stock' },
+            h('span', { className: 'dsh-zt-limitdown__name' }, row.name),
+            h('span', { className: 'dsh-zt-limitdown__code num' }, row.code),
+            h('span', {
+              className: `dsh-zt-limitdown__state ${row.sealed ? 'is-sealed' : 'is-opened'}`,
+            }, row.sealed ? tx(t, 'status.sealed') : tx(t, 'status.opened'))),
+          h('span', { className: 'dsh-zt-limitdown__price num' },
+            Number.isFinite(Number(row.price)) ? Number(row.price).toFixed(2) : '—'),
+          h('span', { className: `dsh-zt-limitdown__pct dsh-zt-pct num is-${pctClass(row.pct)}` }, pctText(row.pct)),
+          h('span', { className: 'dsh-zt-limitdown__days num' },
+            row.days > 0 ? tx(t, 'limitdown.days', { n: row.days }) : '—'),
+          h('span', { className: 'dsh-zt-limitdown__opens num' },
+            row.openCount > 0 ? tx(t, 'limitdown.openCount', { n: row.openCount }) : '—'),
+          h('div', { className: 'dsh-zt-limitdown__seal' },
+            h('b', { className: 'num', title: row.sealFund ? `${money(row.sealFund)} ${tx(t, 'unit.yuan')}` : undefined },
+              row.sealFund ? money(row.sealFund) : '—'),
+            h('span', { className: 'num' }, row.lastSeal ?? '—')),
+          h('span', { className: 'dsh-zt-limitdown__industry', title: row.industry || undefined },
+            row.industry || '—')))))
+    }
+
     /** Panel shell with the anchor geometry. */
     const PanelShell = React.forwardRef(function PanelShell(props, ref) {
       const setRef = (node) => {
@@ -1163,7 +1309,8 @@ window.__ModuleLoader__.load({
           const isActive = tab.key === active
           const isWatch = tab.key === 'watch'
           const isSprint = tab.key === 'sprint'
-          const isSynthetic = isWatch || isSprint
+          const isLimitDown = tab.key === 'limitdown'
+          const isSynthetic = isWatch || isSprint || isLimitDown
           const zero = isSynthetic ? (tab.count ?? 0) === 0 : tab.key !== 'b1' && tab.promoted === 0
           return h('button', {
             key: tab.key,
@@ -1173,7 +1320,7 @@ window.__ModuleLoader__.load({
             className: `dsh-zt-tab${isActive ? ' is-active' : ''}`,
             onClick: () => onSelect(tab.key),
           },
-          h('span', null, tx(t, isWatch ? 'tab.watch' : isSprint ? 'tab.sprint' : `tab.${tab.key}`)),
+          h('span', null, tx(t, isWatch ? 'tab.watch' : isSprint ? 'tab.sprint' : isLimitDown ? 'tab.limitdown' : `tab.${tab.key}`)),
           h('span', { className: `dsh-zt-tab__count num${zero ? ' is-zero' : ''}` },
             isSynthetic
               ? String(tab.count ?? 0)
@@ -1699,25 +1846,37 @@ window.__ModuleLoader__.load({
 
       const isSprint = row.state === 'sprint'
       const isWatch = row.state === 'watch'
+      const isLimitDown = row.state === 'limitdown'
       const chip = isWatch
         ? tx(t, 'status.watch')
         : isSprint
           ? tx(t, 'status.sprint')
-          : row.state === 'promoted'
-            ? tx(t, 'status.promoted')
-            : row.state === 'broken' ? tx(t, 'status.broken') : tx(t, 'status.failed')
+          : isLimitDown
+            ? tx(t, 'status.limitdown')
+            : row.state === 'promoted'
+              ? tx(t, 'status.promoted')
+              : row.state === 'broken' ? tx(t, 'status.broken') : tx(t, 'status.failed')
       const chipClass = isWatch
         ? 'is-watch'
         : isSprint
           ? 'is-sprint'
-          : row.state === 'promoted' ? 'is-promoted' : row.state === 'broken' ? 'is-broken' : 'is-failed'
+          : isLimitDown
+            ? 'is-limitdown'
+            : row.state === 'promoted' ? 'is-promoted' : row.state === 'broken' ? 'is-broken' : 'is-failed'
+      const limitDownMeta = [
+        row.sealed === true ? tx(t, 'status.sealed') : tx(t, 'status.opened'),
+        row.days > 0 ? tx(t, 'limitdown.days', { n: row.days }) : '',
+        row.openCount > 0 ? tx(t, 'limitdown.openCount', { n: row.openCount }) : '',
+      ].filter((part) => part !== '').join(' · ')
       const meta = isWatch
         ? `${tx(t, 'float.today')} ${pctText(row.pct)}`
         : isSprint
           ? `${row.boardLabel ?? tx(t, 'col.board')} · ${tx(t, 'float.toLimit', { gap: Number(row.gapPct ?? 0).toFixed(2) })}`
-          : isPromoted(row)
-            ? `${tx(t, 'float.seal')} ${row.fbt ?? '—'} · ${tx(t, 'float.fund')} ${money(row.fund)}`
-            : `${tx(t, 'float.yesterday', { n: row.prevLbc ?? 0 })} · ${tx(t, 'float.today')} ${pctText(row.pct)}`
+          : isLimitDown
+            ? limitDownMeta
+            : isPromoted(row)
+              ? `${tx(t, 'float.seal')} ${row.fbt ?? '—'} · ${tx(t, 'float.fund')} ${money(row.fund)}`
+              : `${tx(t, 'float.yesterday', { n: row.prevLbc ?? 0 })} · ${tx(t, 'float.today')} ${pctText(row.pct)}`
 
       const ro = (label, value, className) => h('span', { className: 'dsh-zt-float__ro' },
         h('span', { className: 'dsh-zt-float__ro-label' }, label),
@@ -1941,7 +2100,7 @@ window.__ModuleLoader__.load({
     function readStoredTab() {
       try {
         const value = window.localStorage?.getItem(`${PACKAGE}:tab`)
-        return typeof value === 'string' && /^(b[1-7]|watch)$/.test(value) ? value : 'b2'
+        return typeof value === 'string' && /^(b[1-7]|watch|sprint|limitdown)$/.test(value) ? value : 'b2'
       } catch {
         return 'b2'
       }
@@ -2230,6 +2389,58 @@ window.__ModuleLoader__.load({
 .dsh-zt-chip.is-watch {
   color: var(--dsw-alias-label-secondary, #6b7280);
   background: var(--dsw-alias-bg-layer-2, #eef0f4);
+}
+.dsh-zt-chip.is-limitdown {
+  color: var(--dsw-alias-state-success-primary, #0d9f74);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #0d9f74) 14%, transparent);
+}
+
+.dsh-zt-limitdownview { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; padding: 10px 14px 0; }
+.dsh-zt-limitdown__bar { display: flex; align-items: center; gap: 8px; flex: none; font-size: 11px; color: var(--dsw-alias-label-secondary, #6b7280); }
+.dsh-zt-limitdown__note { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dsh-zt-limitdown__spacer { flex: 1; }
+.dsh-zt-limitdown__stats,
+.dsh-zt-limitdown__count { font-size: 11px; color: var(--dsw-alias-label-secondary, #6b7280); white-space: nowrap; }
+.dsh-zt-limitdown__count { color: var(--dsw-alias-label-primary, #1d2129); font-weight: 600; }
+.dsh-zt-limitdown { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; border-top: 1px solid var(--dsw-alias-border-l1, #e4e6eb); }
+.dsh-zt-limitdown__row {
+  display: grid; grid-template-columns: 190px 64px 72px 72px 54px 130px minmax(0, 1fr);
+  align-items: center; gap: 8px; height: 42px; padding: 0 4px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1, #e4e6eb);
+}
+.dsh-zt-limitdown__row > * { min-width: 0; }
+.dsh-zt-limitdown__row:not(.dsh-zt-limitdown__head):hover { background: var(--dsw-alias-bg-layer-2, #eef0f4); }
+.dsh-zt-limitdown__head {
+  height: 30px; font-size: 10px; color: var(--dsw-alias-label-secondary, #6b7280);
+  position: sticky; top: 0; z-index: 1; background: var(--dsw-alias-bg-layer-1, #fff);
+}
+.dsh-zt-limitdown__head .r { text-align: right; }
+.dsh-zt-limitdown__stock { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.dsh-zt-limitdown__name {
+  font-size: 12.5px; font-weight: 600; color: var(--dsw-alias-label-primary, #1d2129);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.dsh-zt-limitdown__code { font-size: 10px; color: var(--dsw-alias-label-secondary, #6b7280); }
+.dsh-zt-limitdown__state {
+  flex: none; font-size: 9px; line-height: 1; padding: 2px 5px; border-radius: 3px;
+}
+.dsh-zt-limitdown__state.is-sealed {
+  color: var(--dsw-alias-state-success-primary, #0d9f74);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #0d9f74) 12%, transparent);
+}
+.dsh-zt-limitdown__state.is-opened {
+  color: var(--dsw-alias-state-warn-primary, #d97706);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d97706) 12%, transparent);
+}
+.dsh-zt-limitdown__price { text-align: right; font-size: 12px; color: var(--dsw-alias-label-primary, #1d2129); }
+.dsh-zt-limitdown__pct { text-align: right; font-size: 12px; }
+.dsh-zt-limitdown__days,
+.dsh-zt-limitdown__opens { text-align: right; font-size: 11px; color: var(--dsw-alias-label-secondary, #6b7280); font-variant-numeric: tabular-nums; }
+.dsh-zt-limitdown__seal { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; font-size: 10px; line-height: 1.25; color: var(--dsw-alias-label-secondary, #6b7280); }
+.dsh-zt-limitdown__seal b { font-size: 11px; font-weight: 600; color: var(--dsw-alias-state-success-primary, #0d9f74); }
+.dsh-zt-limitdown__industry {
+  font-size: 10.5px; color: var(--dsw-alias-label-secondary, #6b7280);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 
 .dsh-zt-toolbar {
