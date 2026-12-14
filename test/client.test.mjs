@@ -1,0 +1,153 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+
+// The Client bundle is a browser factory: stub the loader and React, then pull
+// the pure helpers out of the returned plugin object.
+let definition
+globalThis.window = {
+  __ModuleLoader__: { load: (value) => { definition = value } },
+  localStorage: undefined,
+  navigator: { userAgent: 'node-test' },
+  addEventListener() {},
+  removeEventListener() {},
+  setTimeout,
+  clearTimeout,
+  setInterval,
+  clearInterval,
+  requestAnimationFrame: (fn) => setTimeout(fn, 0),
+}
+await import('../client.js')
+
+const ReactStub = {
+  createElement: () => null,
+  Fragment: Symbol('Fragment'),
+  useSyncExternalStore: () => undefined,
+  useState: (init) => [typeof init === 'function' ? init() : init, () => {}],
+  useRef: (init) => ({ current: init }),
+  useEffect: () => {},
+  useMemo: (fn) => fn(),
+  useCallback: (fn) => fn,
+  forwardRef: (fn) => fn,
+}
+const plugin = definition.factory((name) => (name === 'react' ? ReactStub : { createPortal: () => null }))
+const { emaOf, macdOf, macdText, chartSvg, kindFromSecid, secidForCode, priceTextOf, changePctOf } = plugin.__test
+
+const points = (closes) => closes.map((close, index) => {
+  const minute = index + 570
+  const hh = String(Math.floor(minute / 60)).padStart(2, '0')
+  const mm = String(minute % 60).padStart(2, '0')
+  return [`${hh}:${mm}`, close, close, 100]
+})
+const closes = [10, 10.2, 10.1, 10.4, 10.3, 10.6, 10.5, 10.8, 10.7, 11, 10.9, 11.2]
+
+test('emaOf follows the standard EMA recursion', () => {
+  assert.deepEqual(emaOf([10, 10, 10], 5), [10, 10, 10])
+  const ema = emaOf([10, 20], 5)
+  // k = 2/(5+1) = 1/3 → 10 then 10 + (20-10)/3
+  assert.ok(Math.abs(ema[0] - 10) < 1e-12)
+  assert.ok(Math.abs(ema[1] - (10 + 10 / 3)) < 1e-12)
+  // missing values carry the previous average
+  const holes = emaOf([10, undefined, 20], 5)
+  assert.equal(holes[1], 10)
+})
+
+test('macdOf matches a reference MACD(5,10,3) implementation', () => {
+  const referenceEma = (values, period) => {
+    const k = 2 / (period + 1)
+    let previous
+    return values.map((value) => {
+      previous = previous === undefined ? value : previous + (value - previous) * k
+      return previous
+    })
+  }
+  const fast = referenceEma(closes, 5)
+  const slow = referenceEma(closes, 10)
+  const dif = closes.map((unused, index) => fast[index] - slow[index])
+  const dea = referenceEma(dif, 3)
+  const histogram = dif.map((value, index) => (value - dea[index]) * 2)
+
+  const result = macdOf(points(closes))
+  assert.equal(result.dif.length, closes.length)
+  assert.equal(result.dea.length, closes.length)
+  assert.equal(result.histogram.length, closes.length)
+  result.dif.forEach((value, index) => assert.ok(Math.abs(value - dif[index]) < 1e-12))
+  result.dea.forEach((value, index) => assert.ok(Math.abs(value - dea[index]) < 1e-12))
+  result.histogram.forEach((value, index) => assert.ok(Math.abs(value - histogram[index]) < 1e-12))
+})
+
+test('macdOf is flat for a flat price and spans the minute count', () => {
+  const flat = macdOf(points(new Array(30).fill(10)))
+  assert.ok(flat.dif.every((value) => Math.abs(value) < 1e-12))
+  assert.ok(flat.dea.every((value) => Math.abs(value) < 1e-12))
+  assert.ok(flat.histogram.every((value) => Math.abs(value) < 1e-12))
+  assert.equal(macdOf([]).dif.length, 0)
+})
+
+test('macdText scales decimals to the value magnitude', () => {
+  assert.equal(macdText(120.456), '120.46')
+  assert.equal(macdText(1.23456), '1.235')
+  assert.equal(macdText(0.123456), '0.1235')
+  assert.equal(macdText(undefined), '—')
+  assert.equal(macdText(Number.NaN), '—')
+})
+
+test('chartSvg draws the MACD pane below price and volume', () => {
+  const macd = macdOf(points(closes))
+  const row = { price: 11.2, pct: 2.3 }
+  const markup = chartSvg({ preClose: 10.95, points: points(closes) }, row, 3, macd)
+  assert.ok(markup.includes('<svg'))
+  assert.ok(markup.includes('viewBox="0 0 288 172"'))
+  assert.ok(markup.includes('MACD(5,10,3)'))
+  // DIF/DEA lines and the histogram bars exist.
+  assert.ok(markup.includes('var(--dsh-zt-warn)'))
+  assert.ok(markup.includes('#4d6bfe'))
+  assert.ok((markup.match(/<rect /g) ?? []).length >= closes.length, 'volume + MACD bars')
+  // No points → the placeholder, not a broken SVG.
+  const empty = chartSvg({ preClose: 10, points: [] }, row, -1, macdOf([]))
+  assert.ok(empty.includes('dsh-zt-float__placeholder'))
+})
+
+test('kindFromSecid mirrors the Host classification', () => {
+  assert.equal(kindFromSecid('1.000001'), 'index')
+  assert.equal(kindFromSecid('0.399001'), 'index')
+  assert.equal(kindFromSecid('0.899050'), 'index')
+  assert.equal(kindFromSecid('1.510300'), 'fund')
+  assert.equal(kindFromSecid('0.159915'), 'fund')
+  assert.equal(kindFromSecid('0.161725'), 'fund')
+  assert.equal(kindFromSecid('0.180101'), 'fund')
+  assert.equal(kindFromSecid('1.600000'), 'stock')
+  assert.equal(kindFromSecid('0.000001'), 'stock')
+  assert.equal(kindFromSecid('0.920092'), 'stock')
+})
+
+test('secidForCode routes ETF codes to the right market', () => {
+  assert.equal(secidForCode('510300'), '1.510300')
+  assert.equal(secidForCode('511990'), '1.511990')
+  assert.equal(secidForCode('508000'), '1.508000')
+  assert.equal(secidForCode('159915'), '0.159915')
+  assert.equal(secidForCode('161725'), '0.161725')
+  assert.equal(secidForCode('180101'), '0.180101')
+  assert.equal(secidForCode('600000'), '1.600000')
+  assert.equal(secidForCode('000001'), '0.000001')
+  assert.equal(secidForCode('300750'), '0.300750')
+  assert.equal(secidForCode('920092'), '0.920092')
+})
+
+test('priceTextOf keeps three decimals for funds', () => {
+  assert.equal(priceTextOf(4.071, 'fund'), '4.071')
+  assert.equal(priceTextOf(12.2, 'stock'), '12.20')
+  assert.equal(priceTextOf(3609.4, 'index'), '3609.40')
+  assert.equal(priceTextOf(undefined, 'fund'), '—')
+  assert.equal(priceTextOf(Number.NaN, 'stock'), '—')
+})
+
+test('changePctOf computes the hovered minute change against the previous close', () => {
+  assert.ok(Math.abs(changePctOf(11, 10) - 10) < 1e-12)
+  assert.ok(Math.abs(changePctOf(9, 10) + 10) < 1e-12)
+  assert.equal(changePctOf(10, 10), 0)
+  assert.ok(Math.abs(changePctOf(4.071, 4.088) - ((4.071 / 4.088 - 1) * 100)) < 1e-12)
+  assert.equal(changePctOf(undefined, 10), undefined)
+  assert.equal(changePctOf(10, undefined), undefined)
+  assert.equal(changePctOf(10, 0), undefined, 'a zero base cannot produce a percentage')
+  assert.equal(changePctOf(Number.NaN, 10), undefined)
+})
