@@ -21,13 +21,19 @@ window.__ModuleLoader__.load({
     const PANEL_WIDTH = 1000
     const PANEL_HEIGHT = 660
     const FLOAT_WIDTH = 300
-    const FLOAT_HEIGHT = 292
+    const FLOAT_HEIGHT = 350
     const DAILY_FLOAT_WIDTH = 600
     const DAILY_FLOAT_HEIGHT = 460
     const DAILY_CHART_HEIGHT = 250
     const HOVER_DELAY_MS = 160
     const WATCH_KEY = `${PACKAGE}:watchlist`
     const WATCH_REFRESH_MS = 3000
+    const PIN_KEY = `${PACKAGE}:pinned`
+    /** Pinned quote cadence in the header trigger: live during the session, slow otherwise. */
+    const PIN_REFRESH_MS = 3000
+    const PIN_IDLE_REFRESH_MS = 30000
+    /** Pin + remove columns of a watchlist row with gaps and padding: 28+28+8+8+4. */
+    const WATCH_ACTIONS_WIDTH = 76
 
     const zh = {
       'trigger': '连板天梯',
@@ -39,6 +45,14 @@ window.__ModuleLoader__.load({
       'stat.broken': '炸板',
       'stat.max': '最高',
       'stat.prev': '昨日涨停',
+      'breadth.sh': '上证',
+      'breadth.sz': '深成',
+      'breadth.market': '全市场',
+      'breadth.up': '涨{n}',
+      'breadth.down': '跌{n}',
+      'breadth.indexTitle': '{name} {price} {pct}',
+      'breadth.marketTitle': '沪深京全市场 · 上涨 {up} · 下跌 {down} · 平盘 {flat}',
+      'breadth.aria': '大盘指数与全市场涨跌家数',
       'tab.b1': '首板',
       'tab.b2': '二板',
       'tab.b3': '三板',
@@ -54,7 +68,7 @@ window.__ModuleLoader__.load({
       'status.limitdown': '跌停',
       'status.sealed': '封死',
       'status.opened': '开板',
-      'limitdown.note': '盘中触及跌停 · 每 3 秒刷新',
+      'limitdown.note': '今日盘中触及跌停 · 持续累积（含已开板）',
       'limitdown.count': '共 {count} 只',
       'limitdown.stats': '封死 {sealed} · 开板 {opened}',
       'limitdown.empty': '今日暂未出现跌停股',
@@ -73,10 +87,18 @@ window.__ModuleLoader__.load({
       'sprint.noReason': '暂未涨停',
       'sprint.count': '共 {count} 只',
       'float.toLimit': '距涨停 {gap}%',
-      'watch.placeholder': '输入代码/名称添加自选',
+      'watch.placeholder': '输入代码/名称/指数/ETF，如 上证指数、510300',
       'watch.add': '添加',
-      'watch.empty': '暂无自选股票，输入代码或名称添加',
+      'watch.empty': '暂无自选，输入代码、名称、指数或 ETF 添加',
       'watch.remove': '删除自选',
+      'watch.pin': '置顶',
+      'watch.unpin': '取消置顶',
+      'watch.pinHint': '置顶：收起面板后，标题栏按钮显示该标的实时行情',
+      'watch.pinned': '置顶',
+      'watch.index': '指数',
+      'watch.fund': '基金',
+      'watch.ambiguous': '「{code}」同时匹配股票和指数，请从上方列表选择',
+      'watch.hint': '点行右侧 ↑ 置顶一只；收起面板后，标题栏按钮显示它的实时现价与涨跌幅。',
       'watch.noResult': '未找到匹配股票',
       'watch.name': '名称',
       'watch.stock': '名称 / 代码',
@@ -158,12 +180,15 @@ window.__ModuleLoader__.load({
       'readout.price': '价格',
       'readout.avg': '均价',
       'readout.volume': '成交量',
+      'readout.dif': 'DIF',
+      'readout.dea': 'DEA',
+      'readout.macd': 'MACD',
       'readout.date': '日期',
       'readout.open': '开盘',
       'readout.high': '最高',
       'readout.low': '最低',
       'readout.close': '收盘',
-      'readout.change': '涨跌',
+      'readout.change': '涨跌幅',
       'readout.turnover': '换手',
       'unit.lots': '手',
       'unit.yuan': '元',
@@ -179,6 +204,14 @@ window.__ModuleLoader__.load({
       'stat.broken': 'broken',
       'stat.max': 'max',
       'stat.prev': 'yesterday',
+      'breadth.sh': 'SH',
+      'breadth.sz': 'SZ',
+      'breadth.market': 'All A',
+      'breadth.up': '↑{n}',
+      'breadth.down': '↓{n}',
+      'breadth.indexTitle': '{name} {price} {pct}',
+      'breadth.marketTitle': 'All A-shares (SH+SZ+BJ) · up {up} · down {down} · flat {flat}',
+      'breadth.aria': 'Market index and whole-market advancers/decliners',
       'tab.b1': 'First',
       'tab.b2': '2nd',
       'tab.b3': '3rd',
@@ -194,7 +227,7 @@ window.__ModuleLoader__.load({
       'status.limitdown': 'limit-down',
       'status.sealed': 'sealed',
       'status.opened': 'opened',
-      'limitdown.note': 'Touched limit-down · refreshed every 3s',
+      'limitdown.note': 'Touched limit-down today · accumulated (incl. opened)',
       'limitdown.count': '{count} stocks',
       'limitdown.stats': 'sealed {sealed} · opened {opened}',
       'limitdown.empty': 'No limit-down stock yet today',
@@ -213,10 +246,18 @@ window.__ModuleLoader__.load({
       'sprint.noReason': 'not sealed yet',
       'sprint.count': '{count} stocks',
       'float.toLimit': '{gap}% to limit',
-      'watch.placeholder': 'Add by code or name',
+      'watch.placeholder': 'Add by code, name, index or ETF',
       'watch.add': 'Add',
-      'watch.empty': 'No watchlist stocks yet. Add one by code or name.',
+      'watch.empty': 'No watchlist entries yet. Add one by code, name, index or ETF.',
       'watch.remove': 'Remove from watchlist',
+      'watch.pin': 'Pin',
+      'watch.unpin': 'Unpin',
+      'watch.pinHint': 'Pin: the header button shows this security while the panel is collapsed',
+      'watch.pinned': 'pinned',
+      'watch.index': 'Index',
+      'watch.fund': 'Fund',
+      'watch.ambiguous': '"{code}" matches both a stock and an index; pick one above',
+      'watch.hint': 'Use ↑ on a row to pin one entry; while the panel is collapsed the header button shows its live price and change.',
       'watch.noResult': 'No matching stock',
       'watch.name': 'Name',
       'watch.stock': 'Name / code',
@@ -298,12 +339,15 @@ window.__ModuleLoader__.load({
       'readout.price': 'Price',
       'readout.avg': 'Avg',
       'readout.volume': 'Volume',
+      'readout.dif': 'DIF',
+      'readout.dea': 'DEA',
+      'readout.macd': 'MACD',
       'readout.date': 'Date',
       'readout.open': 'Open',
       'readout.high': 'High',
       'readout.low': 'Low',
       'readout.close': 'Close',
-      'readout.change': 'Chg',
+      'readout.change': 'Change',
       'readout.turnover': 'Turn',
       'unit.lots': 'lots',
       'unit.yuan': 'CNY',
@@ -434,6 +478,128 @@ window.__ModuleLoader__.load({
     }
 
     // -----------------------------------------------------------------------
+    // Pinned watchlist entry
+    //
+    // One watchlist entry can be pinned to the top of the list. While the panel
+    // is collapsed the header trigger shows that security's live price and
+    // change, so the quote has to stay fresh outside the panel's own polling.
+    // Everything here is keyed by secid: `000001` is both 平安银行 (`0.000001`)
+    // and 上证指数 (`1.000001`).
+    // -----------------------------------------------------------------------
+
+    let pinState = { entry: readPinnedEntry(), quote: undefined, marketOpen: undefined }
+    const pinListeners = new Set()
+    const subscribePin = (listener) => { pinListeners.add(listener); return () => pinListeners.delete(listener) }
+    const snapshotPin = () => pinState
+    function setPin(next) {
+      pinState = { ...pinState, ...next }
+      for (const listener of pinListeners) listener()
+    }
+
+    function storePinned(secid) {
+      try {
+        if (secid === undefined) window.localStorage?.removeItem(PIN_KEY)
+        else window.localStorage?.setItem(PIN_KEY, secid)
+      } catch { /* storage is optional */ }
+    }
+
+    /** Pin one entry (only one at a time); pinning it again unpins it. */
+    function togglePinned(entry, quote) {
+      if (entry === undefined || !/^\d\.\d{6}$/.test(String(entry.secid ?? ''))) return
+      if (pinState.entry?.secid === entry.secid) {
+        unpin()
+        return
+      }
+      storePinned(entry.secid)
+      setPin({
+        entry: {
+          code: entry.secid.slice(2),
+          name: typeof entry.name === 'string' && entry.name !== '' ? entry.name : (typeof quote?.name === 'string' ? quote.name : ''),
+          secid: entry.secid,
+          kind: (entry.kind === 'index' || entry.kind === 'stock' || entry.kind === 'fund') ? entry.kind : kindFromSecid(entry.secid),
+        },
+        quote: undefined,
+      })
+      void loadPinnedQuote()
+    }
+
+    function unpin() {
+      if (pinState.entry === undefined) return
+      storePinned(undefined)
+      setPin({ entry: undefined, quote: undefined })
+    }
+
+    /** Drop the pin when its security leaves the watchlist; follow name / kind edits. */
+    function syncPinnedEntry(list) {
+      const entry = pinState.entry
+      if (entry === undefined) return
+      const hit = list.find((item) => item.secid === entry.secid)
+      if (hit === undefined) {
+        unpin()
+        return
+      }
+      if (hit.name !== entry.name || hit.kind !== entry.kind) setPin({ entry: { ...hit } })
+    }
+
+    let pinInflight
+    /** One quote request at a time; a pin change during the request reloads. */
+    function loadPinnedQuote() {
+      if (pinInflight !== undefined) return pinInflight
+      const entry = pinState.entry
+      if (entry === undefined) return Promise.resolve()
+      pinInflight = (async () => {
+        try {
+          const result = await post('watch', { secids: [entry.secid] })
+          // The phase flag is applied even when the quote request failed, so an
+          // upstream outage after the close still slows the retry cadence down.
+          const quote = result?.ok === true
+            ? (result.quotes ?? []).find((item) => item.secid === entry.secid)
+            : pinState.quote
+          const marketOpen = typeof result?.marketOpen === 'boolean' ? result.marketOpen : pinState.marketOpen
+          if (pinState.entry?.secid === entry.secid && (quote !== pinState.quote || marketOpen !== pinState.marketOpen)) {
+            setPin({ quote, marketOpen })
+          }
+        } catch {
+          // Keep the last quote; the next tick retries.
+        } finally {
+          pinInflight = undefined
+        }
+        if (pinState.entry !== undefined && pinState.entry.secid !== entry.secid) return loadPinnedQuote()
+        return undefined
+      })()
+      return pinInflight
+    }
+
+    let pinPollers = 0
+    let pinTimer = 0
+    function schedulePinTick() {
+      pinTimer = window.setTimeout(() => {
+        pinTimer = 0
+        if (document.visibilityState === 'visible') void loadPinnedQuote()
+        if (pinPollers > 0) schedulePinTick()
+      }, pinState.marketOpen === false ? PIN_IDLE_REFRESH_MS : PIN_REFRESH_MS)
+    }
+
+    /**
+     * Keep the pinned quote fresh while at least one trigger needs it. Callers
+     * are ref-counted so several session headers share one timer and one request.
+     */
+    function startPinPolling() {
+      pinPollers += 1
+      if (pinPollers === 1) {
+        if (document.visibilityState === 'visible') void loadPinnedQuote()
+        schedulePinTick()
+      }
+      return () => {
+        pinPollers = Math.max(0, pinPollers - 1)
+        if (pinPollers === 0 && pinTimer !== 0) {
+          window.clearTimeout(pinTimer)
+          pinTimer = 0
+        }
+      }
+    }
+
+    // -----------------------------------------------------------------------
     // Formatting
     // -----------------------------------------------------------------------
 
@@ -442,6 +608,18 @@ window.__ModuleLoader__.load({
       if (Math.abs(value) >= 1e8) return (value / 1e8).toFixed(2) + '亿'
       if (Math.abs(value) >= 1e4) return (value / 1e4).toFixed(0) + '万'
       return String(Math.round(value))
+    }
+    /** ETF/LOF funds quote three decimals; stocks and indices quote two. */
+    const priceDigitsOf = (kind) => (kind === 'fund' ? 3 : 2)
+    const priceTextOf = (value, kind) => (
+      typeof value === 'number' && Number.isFinite(value) ? value.toFixed(priceDigitsOf(kind)) : '—'
+    )
+    /** Percent change of a price against the previous close (e.g. a hovered minute). */
+    function changePctOf(price, preClose) {
+      const value = Number(price)
+      const base = Number(preClose)
+      if (!Number.isFinite(value) || !Number.isFinite(base) || base <= 0) return undefined
+      return (value / base - 1) * 100
     }
     const pctText = (value) => {
       if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
@@ -503,14 +681,25 @@ window.__ModuleLoader__.load({
       const t = props.t
       const snapshot = React.useSyncExternalStore(subscribeUi, snapshotUi)
       const dataSnapshot = React.useSyncExternalStore(subscribeData, snapshotData)
+      const pin = React.useSyncExternalStore(subscribePin, snapshotPin)
       const buttonRef = React.useRef(null)
       const sessionId = props.sessionId
       const isOpen = snapshot.open && snapshot.sessionId === sessionId
       const stats = dataSnapshot.ladder?.stats
+      // Collapsed only: the open panel already shows the watchlist with quotes.
+      const pinned = !isOpen && pin.entry !== undefined ? pin.entry : undefined
+      const pinName = pinned !== undefined ? (pinned.name || pin.quote?.name || pinned.code) : ''
+      const pinPrice = priceTextOf(pin.quote?.price, pin.entry?.kind)
+      const pinPct = pctText(pin.quote?.pct)
 
       React.useEffect(() => {
         if (dataState.ladder === undefined) void loadLadder(false, true)
       }, [])
+
+      React.useEffect(() => {
+        if (isOpen || pin.entry === undefined) return undefined
+        return startPinPolling()
+      }, [isOpen, pin.entry])
 
       return h('button', {
         ref: buttonRef,
@@ -530,7 +719,15 @@ window.__ModuleLoader__.load({
       },
       h(FlameIcon),
       h('span', { className: 'dsh-zt-trigger__label' }, tx(t, 'trigger')),
-      stats !== undefined ? h('span', { className: 'dsh-zt-trigger__badge num' }, tx(t, 'badge.max', { n: stats.maxBoard })) : null,
+      pinned !== undefined
+        ? h('span', {
+          className: 'dsh-zt-trigger__pin',
+          title: `${pinName} ${pinned.code} · ${pinPrice} ${pinPct}${pin.marketOpen === false ? ` · ${tx(t, 'market.closed')}` : ''}`,
+        },
+        h('span', { className: 'dsh-zt-trigger__pin-name' }, pinName),
+        h('span', { className: 'dsh-zt-trigger__pin-price num' }, pinPrice),
+        h('span', { className: `dsh-zt-trigger__pin-pct num is-${pctClass(pin.quote?.pct)}` }, pinPct))
+        : stats !== undefined ? h('span', { className: 'dsh-zt-trigger__badge num' }, tx(t, 'badge.max', { n: stats.maxBoard })) : null,
       h('span', { className: 'dsh-zt-trigger__chev' },
         h('svg', { width: 10, height: 10, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2.4, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
           h('path', { d: 'm6 9 6 6 6-6' }))))
@@ -563,6 +760,7 @@ window.__ModuleLoader__.load({
     function LadderPanel(props) {
       const t = props.t
       const dataSnapshot = React.useSyncExternalStore(subscribeData, snapshotData)
+      const pin = React.useSyncExternalStore(subscribePin, snapshotPin)
       const ladder = dataSnapshot.ladder
       const [tab, setTab] = React.useState(readStoredTab)
       const [sort, setSort] = React.useState('fbt')
@@ -575,6 +773,7 @@ window.__ModuleLoader__.load({
       const [watchQuotes, setWatchQuotes] = React.useState({})
       const [watchQuery, setWatchQuery] = React.useState('')
       const [watchResults, setWatchResults] = React.useState([])
+      const [watchNotice, setWatchNotice] = React.useState(undefined)
       const [sprintRows, setSprintRows] = React.useState([])
       const [sprintGap, setSprintGap] = React.useState(4)
       const [sprintError, setSprintError] = React.useState(undefined)
@@ -628,6 +827,7 @@ window.__ModuleLoader__.load({
 
       React.useEffect(() => {
         storeWatchlist(watch)
+        syncPinnedEntry(watch)
       }, [watch])
 
       React.useEffect(() => {
@@ -645,7 +845,7 @@ window.__ModuleLoader__.load({
           try {
             const result = await post('search', { query })
             if (cancelled || result?.ok !== true) return
-            setWatchResults((result.results ?? []).filter((item) => !watch.some((entry) => entry.code === item.code)))
+            setWatchResults((result.results ?? []).filter((item) => !watch.some((entry) => entry.secid === item.secid)))
           } catch {
             if (!cancelled) setWatchResults([])
           }
@@ -664,11 +864,23 @@ window.__ModuleLoader__.load({
         let cancelled = false
         const load = async () => {
           try {
-            const result = await post('watch', { secids: watch.map((entry) => entry.secid) })
+            const result = await post('watch', {
+              secids: watch.map((entry) => entry.secid),
+              // Only stocks carry themes/reasons; index- and fund-only lists skip the fan-out.
+              withReason: watch.some((entry) => entry.kind !== 'index' && entry.kind !== 'fund'),
+            })
             if (cancelled || result?.ok !== true) return
             const next = {}
-            for (const quote of result.quotes ?? []) next[quote.code] = quote
+            for (const quote of result.quotes ?? []) next[quote.secid] = quote
             setWatchQuotes(next)
+            // Keep the header trigger's pinned quote fresh for when the panel closes.
+            const entry = pinState.entry
+            if (entry !== undefined) {
+              setPin({
+                quote: next[entry.secid],
+                marketOpen: typeof result.marketOpen === 'boolean' ? result.marketOpen : pinState.marketOpen,
+              })
+            }
           } catch {
             // Keep the previous quotes; the next tick retries.
           }
@@ -687,12 +899,13 @@ window.__ModuleLoader__.load({
         setWatch((current) => {
           let changed = false
           const next = current.map((entry) => {
-            const quote = watchQuotes[entry.code]
-            if (entry.name === '' && typeof quote?.name === 'string' && quote.name !== '') {
-              changed = true
-              return { ...entry, name: quote.name }
-            }
-            return entry
+            const quote = watchQuotes[entry.secid]
+            const name = entry.name === '' && typeof quote?.name === 'string' && quote.name !== '' ? quote.name : entry.name
+            // A direct code add cannot know the kind; the Host classifies it.
+            const kind = (quote?.kind === 'index' || quote?.kind === 'stock' || quote?.kind === 'fund') ? quote.kind : entry.kind
+            if (name === entry.name && kind === entry.kind) return entry
+            changed = true
+            return { ...entry, name, kind }
           })
           return changed ? next : current
         })
@@ -769,7 +982,18 @@ window.__ModuleLoader__.load({
       const activeTab = tabs.find((item) => item.key === tab) ?? tabs[0]
       const rows = React.useMemo(() => {
         if (ladder === undefined) return []
-        return sortRows(ladder.rows.filter((row) => row.tab === tab), sort, dir)
+        // The Host dedupes its pools, but a stale Host (before a restart) or a
+        // transient upstream repeat must never render the same stock twice.
+        const seen = new Set()
+        const list = []
+        for (const row of ladder.rows) {
+          if (row.tab !== tab) continue
+          const key = row.secid ?? row.code
+          if (seen.has(key)) continue
+          seen.add(key)
+          list.push(row)
+        }
+        return sortRows(list, sort, dir)
       }, [ladder, tab, sort, dir])
       const showThemeStats = tab === 'b1' || tab === 'b2' || tab === 'b3'
       const themeStats = React.useMemo(() => (showThemeStats ? themeStatsOf(rows) : []), [rows, showThemeStats])
@@ -806,34 +1030,68 @@ window.__ModuleLoader__.load({
         const secid = typeof item?.secid === 'string' && /^\d\.\d{6}$/.test(item.secid)
           ? item.secid
           : secidForCode(code)
-        setWatch((current) => (current.some((entry) => entry.code === code)
+        if (secid.slice(2) !== code) return
+        // The Host classifies search results; a direct code add is classified locally.
+        const kind = (item?.kind === 'index' || item?.kind === 'stock' || item?.kind === 'fund') ? item.kind : kindFromSecid(secid)
+        setWatch((current) => (current.some((entry) => entry.secid === secid)
           ? current
-          : [...current, { code, name, secid }]))
+          : [...current, { code, name, secid, kind }]))
         setWatchQuery('')
         setWatchResults([])
+        setWatchNotice(undefined)
       }
-      function removeWatch(code) {
-        setWatch((current) => current.filter((entry) => entry.code !== code))
+      function removeWatch(secid) {
+        setWatch((current) => current.filter((entry) => entry.secid !== secid))
+      }
+      /** Pin / unpin one watchlist entry; the pin survives in storage. */
+      function togglePin(entry) {
+        const active = document.activeElement
+        window.clearTimeout(hoverTimer.current)
+        setHover(undefined)
+        togglePinned(entry, watchQuotes[entry.secid])
+        // Reordering moves the row's DOM node, which drops keyboard focus.
+        if (active instanceof HTMLElement && active.classList.contains('dsh-zt-watch__pin')) {
+          window.requestAnimationFrame(() => { if (document.contains(active)) active.focus() })
+        }
       }
       async function submitWatchQuery() {
         const query = watchQuery.trim()
         if (query === '') return
-        let first = watchResults[0]
-        if (first === undefined && !/^\d{6}$/.test(query)) {
-          try {
-            const result = await post('search', { query })
-            if (result?.ok === true) {
-              first = (result.results ?? []).find((item) => !watch.some((entry) => entry.code === item.code))
-            }
-          } catch {
-            // The input stays so the user can retry.
-          }
-        }
-        if (first !== undefined) {
-          addWatch(first)
+        // An explicit symbol (`1.000001`, `sh000001`) is unambiguous.
+        const explicit = secidFromInput(query)
+        if (explicit !== undefined) {
+          addWatch({ code: explicit.slice(2), secid: explicit })
           return
         }
-        if (/^\d{6}$/.test(query)) addWatch({ code: query })
+        let candidates = watchResults
+        const bareCode = /^\d{6}$/.test(query)
+        // A bare code can match a stock and an index with the same digits
+        // (`000001` is 平安银行 and 上证指数), so resolve it through the Host
+        // before adding anything; text queries reuse the debounced suggestions.
+        if (bareCode || candidates.length === 0) {
+          try {
+            const result = await post('search', { query })
+            if (result?.ok === true) candidates = result.results ?? []
+          } catch {
+            // Keep the suggestions already loaded.
+          }
+        }
+        candidates = candidates.filter((item) => !watch.some((entry) => entry.secid === item.secid))
+        if (bareCode) {
+          const exact = candidates.filter((item) => item.code === query)
+          if (exact.length > 1) {
+            setWatchResults(candidates)
+            setWatchNotice({ kind: 'ambiguous', code: query })
+            return
+          }
+          const pick = exact[0] ?? candidates[0]
+          if (pick !== undefined) addWatch(pick)
+          else addWatch({ code: query })
+          return
+        }
+        const first = candidates[0]
+        if (first !== undefined) addWatch(first)
+        else setWatchNotice({ kind: 'none' })
       }
 
       if (ladder === undefined) {
@@ -857,11 +1115,18 @@ window.__ModuleLoader__.load({
         t,
         watch,
         quotes: watchQuotes,
+        pinned: pin.entry?.secid,
+        // Badge a reason only when it is not from the wall-clock day: before the
+        // auction (and on holidays) `tradeDate` is the previous session, which
+        // must still show its date next to the header's 上一交易日 marker.
+        today: dashDate(ladder.todayDate),
         query: watchQuery,
         results: watchResults,
-        onQuery: setWatchQuery,
+        notice: watchNotice,
+        onQuery: (value) => { setWatchQuery(value); setWatchNotice(undefined) },
         onAdd: addWatch,
         onRemove: removeWatch,
+        onTogglePin: togglePin,
         onSubmit: submitWatchQuery,
         onHover: onWatchHover,
         onLeave: onRowLeave,
@@ -1029,23 +1294,29 @@ window.__ModuleLoader__.load({
       /** Hover intent for the self-maintained watchlist; build a row from the quote. */
       function onWatchHover(event) {
         const target = event.target
-        if (target instanceof Element && target.closest('.dsh-zt-watch__remove') !== null) return
+        if (target instanceof Element && target.closest('.dsh-zt-watch__remove, .dsh-zt-watch__pin') !== null) {
+          // The row is about to be acted on: never let the card sit next to the buttons.
+          window.clearTimeout(hoverTimer.current)
+          setHover(undefined)
+          return
+        }
         const rowEl = target instanceof Element ? target.closest('.dsh-zt-watch__row') : null
         if (rowEl === null) return
-        const code = rowEl.getAttribute('data-code')
-        if (code === null) return
-        if (hover !== undefined && hover.row.code === code) return
+        const secid = rowEl.getAttribute('data-secid')
+        if (secid === null) return
+        if (hover !== undefined && hover.row.secid === secid) return
         window.clearTimeout(hoverTimer.current)
         const rect = rowEl.getBoundingClientRect()
         hoverTimer.current = window.setTimeout(() => {
-          const entry = watch.find((item) => item.code === code)
+          const entry = watch.find((item) => item.secid === secid)
           if (entry === undefined) return
-          const quote = watchQuotes[code]
+          const quote = watchQuotes[secid]
           setHover({
             row: {
               code: entry.code,
               name: entry.name || quote?.name || entry.code,
               secid: entry.secid,
+              kind: entry.kind,
               state: 'watch',
               price: typeof quote?.price === 'number' ? quote.price : undefined,
               pct: typeof quote?.pct === 'number' ? quote.pct : undefined,
@@ -1088,8 +1359,13 @@ window.__ModuleLoader__.load({
         }))
     }
 
-    /** Self-maintained watchlist tab; codes and names both resolve through the Host. */
-    function WatchView({ t, watch, quotes, query, results, onQuery, onAdd, onRemove, onSubmit, onHover, onLeave }) {
+    /** Self-maintained watchlist tab; entries are keyed by secid. */
+    function WatchView({ t, watch, quotes, pinned, today, query, results, notice, onQuery, onAdd, onRemove, onTogglePin, onSubmit, onHover, onLeave }) {
+      // Entries are identified by secid: `000001` is both 平安银行 and 上证指数.
+      const pinnedEntry = pinned === undefined ? undefined : watch.find((entry) => entry.secid === pinned)
+      const ordered = pinnedEntry === undefined
+        ? watch
+        : [pinnedEntry, ...watch.filter((entry) => entry.secid !== pinned)]
       return h('div', {
         className: 'dsh-zt-watch',
         onMouseOver: onHover,
@@ -1110,17 +1386,27 @@ window.__ModuleLoader__.load({
             },
           }),
           h('button', { type: 'button', className: 'dsh-zt-watch__button', onClick: onSubmit }, tx(t, 'watch.add'))),
+        notice !== undefined
+          ? h('div', { className: 'dsh-zt-watch__ambiguous' },
+            notice.kind === 'ambiguous'
+              ? tx(t, 'watch.ambiguous', { code: notice.code })
+              : tx(t, 'watch.noResult'))
+          : null,
         results.length > 0
           ? h('div', { className: 'dsh-zt-watch__suggest' },
             results.map((item) => h('button', {
-              key: `${item.code}:${item.secid}`,
+              key: item.secid,
               type: 'button',
               className: 'dsh-zt-watch__suggestion',
               onClick: () => onAdd(item),
             },
-            h('span', { className: 'dsh-zt-watch__suggestion-name' }, item.name || item.code),
-            h('span', { className: 'dsh-zt-watch__suggestion-code num' }, item.code))))
+            h('span', { className: 'dsh-zt-watch__suggestion-main' },
+              h('span', { className: 'dsh-zt-watch__suggestion-name' }, item.name || item.code),
+              item.kind === 'index' ? h('span', { className: 'dsh-zt-watch__tag is-index' }, tx(t, 'watch.index')) : null,
+              item.kind === 'fund' ? h('span', { className: 'dsh-zt-watch__tag is-fund' }, tx(t, 'watch.fund')) : null),
+            h('span', { className: 'dsh-zt-watch__suggestion-code num' }, item.secid))))
           : null,
+        watch.length > 0 ? h('div', { className: 'dsh-zt-watch__hint' }, tx(t, 'watch.hint')) : null,
         watch.length === 0
           ? h('div', { className: 'dsh-zt-emptyfilter' }, tx(t, 'watch.empty'))
           : h('div', { className: 'dsh-zt-watch__table' },
@@ -1128,30 +1414,74 @@ window.__ModuleLoader__.load({
               h('span', null, tx(t, 'watch.stock')),
               h('span', { className: 'r' }, tx(t, 'watch.price')),
               h('span', { className: 'r' }, tx(t, 'watch.pct')),
+              h('span', { className: 'dsh-zt-watch__pin-head' }, tx(t, 'watch.pin')),
               h('span', null, '')),
-            watch.map((entry) => {
-              const quote = quotes[entry.code]
+            ordered.map((entry) => {
+              const quote = quotes[entry.secid]
               const name = entry.name || quote?.name || '—'
-              const price = typeof quote?.price === 'number' && Number.isFinite(quote.price)
-                ? quote.price.toFixed(2)
-                : '—'
+              const price = priceTextOf(quote?.price, entry.kind)
+              const isPinned = entry.secid === pinned
+              const isIndex = entry.kind === 'index'
+              const isFund = entry.kind === 'fund'
+              const pinTitle = isPinned ? tx(t, 'watch.unpin') : tx(t, 'watch.pinHint')
+              // The quote carries the stock's themes and its most recent limit-up
+              // reason (today or one of the previous trading days).
+              let themeTags = []
+              if (!isIndex && !isFund) {
+                const plates = Array.isArray(quote?.plates)
+                  ? quote.plates.filter((tag) => typeof tag === 'string' && tag !== '').slice(0, 2)
+                  : []
+                themeTags = plates.length > 0
+                  ? plates
+                  : (typeof quote?.industry === 'string' && quote.industry !== '' ? [quote.industry] : [])
+              }
+              const reason = !isIndex && !isFund && typeof quote?.reason === 'string' ? quote.reason : ''
+              const reasonDate = typeof quote?.reasonDate === 'string' ? quote.reasonDate : undefined
+              const oldReason = reasonDate !== undefined && today !== undefined && reasonDate !== today
+              const meta = themeTags.length > 0 || reason !== ''
+                ? h('div', { className: 'dsh-zt-watch__meta' },
+                  themeTags.map((tag) => h('span', { key: tag, className: 'dsh-zt-watch__theme' }, tag)),
+                  reason !== ''
+                    ? h('span', {
+                      className: 'dsh-zt-watch__reason',
+                      title: `${reasonDate ?? ''} ${reason}`.trim(),
+                    },
+                    oldReason ? h('i', { className: 'dsh-zt-watch__reason-date num' }, reasonDate.slice(5)) : null,
+                    h('span', { className: 'dsh-zt-watch__reason-text' }, reason))
+                    : null)
+                : null
               return h('div', {
-                key: entry.code,
-                className: 'dsh-zt-watch__row',
-                'data-code': entry.code,
+                key: entry.secid,
+                className: `dsh-zt-watch__row${isIndex || isFund ? '' : ' is-stock'}${isPinned ? ' is-pinned' : ''}`,
+                'data-secid': entry.secid,
               },
                 h('div', { className: 'dsh-zt-watch__stock' },
-                  h('span', { className: 'dsh-zt-watch__name' }, name),
-                  h('span', { className: 'dsh-zt-watch__code num' }, entry.code),
-                  entry.secid.startsWith('1.') ? h('span', { className: 'dsh-zt-watch__market' }, 'SH') : null),
+                  h('div', { className: 'dsh-zt-watch__line' },
+                    h('span', { className: 'dsh-zt-watch__name' }, name),
+                    h('span', { className: 'dsh-zt-watch__code num' }, entry.code),
+                    // The 指数/基金 tag already carries the market for those rows.
+                    !isIndex && !isFund && entry.secid.startsWith('1.') ? h('span', { className: 'dsh-zt-watch__market' }, 'SH') : null,
+                    isIndex ? h('span', { className: 'dsh-zt-watch__tag is-index' }, tx(t, 'watch.index')) : null,
+                    isFund ? h('span', { className: 'dsh-zt-watch__tag is-fund' }, tx(t, 'watch.fund')) : null,
+                    isPinned ? h('span', { className: 'dsh-zt-watch__tag' }, tx(t, 'watch.pinned')) : null),
+                  meta),
                 h('span', { className: 'dsh-zt-watch__price num' }, price),
                 h('span', { className: `dsh-zt-watch__pct dsh-zt-pct num is-${pctClass(quote?.pct)}` }, pctText(quote?.pct)),
+                h('button', {
+                  type: 'button',
+                  className: `dsh-zt-watch__pin${isPinned ? ' is-on' : ''}`,
+                  title: pinTitle,
+                  // Stable name; `aria-pressed` carries the on/off state.
+                  'aria-label': `${tx(t, 'watch.pin')} ${name}`,
+                  'aria-pressed': isPinned,
+                  onClick: () => onTogglePin(entry),
+                }, h(PinIcon)),
                 h('button', {
                   type: 'button',
                   className: 'dsh-zt-watch__remove',
                   title: tx(t, 'watch.remove'),
                   'aria-label': `${tx(t, 'watch.remove')} ${name}`,
-                  onClick: () => onRemove(entry.code),
+                  onClick: () => onRemove(entry.secid),
                 }, '✕'))
             })))
     }
@@ -1294,7 +1624,48 @@ window.__ModuleLoader__.load({
           h(Stat, { label: tx(t, 'stat.max'), value: stats.maxBoard }),
           h(Stat, { label: tx(t, 'stat.prev'), value: stats.prevLimitUp })),
         h('span', { className: 'dsh-zt-head__spacer' }),
+        h(Breadth, { t, list: ladder.breadth, market: ladder.marketBreadth }),
         h('button', { type: 'button', className: 'dsh-zt-close', 'aria-label': tx(t, 'panel.close'), onClick: onClose }, '✕'))
+    }
+
+    /**
+     * Index changes plus the whole-market advancers/decliners at the right of
+     * the header. The counts are the sum of the 沪 / 深 / 京 markets (the Host
+     * aggregates the three index quotes); the index items only carry changes.
+     */
+    function Breadth({ t, list, market }) {
+      const indices = Array.isArray(list) ? list : []
+      const hasMarket = market !== undefined && (market.up !== undefined || market.down !== undefined)
+      if (indices.length === 0 && !hasMarket) return null
+      return h('div', { className: 'dsh-zt-breadth', role: 'group', 'aria-label': tx(t, 'breadth.aria') },
+        indices.map((item) => {
+          const pct = pctText(item.pct)
+          const label = item.secid === '0.399001' ? tx(t, 'breadth.sz') : tx(t, 'breadth.sh')
+          const title = tx(t, 'breadth.indexTitle', {
+            name: label,
+            price: Number.isFinite(Number(item.price)) ? Number(item.price).toFixed(2) : '—',
+            pct,
+          })
+          return h('span', {
+            key: item.secid ?? item.code,
+            className: 'dsh-zt-breadth__item',
+            title,
+            'aria-label': title,
+          },
+          h('span', { className: 'dsh-zt-breadth__name' }, label),
+          h('b', { className: `dsh-zt-breadth__pct num is-${pctClass(item.pct)}` }, pct))
+        }),
+        hasMarket
+          ? h('span', {
+            className: 'dsh-zt-breadth__market',
+            title: tx(t, 'breadth.marketTitle', { up: market.up ?? 0, down: market.down ?? 0, flat: market.flat ?? 0 }),
+            'aria-label': tx(t, 'breadth.marketTitle', { up: market.up ?? 0, down: market.down ?? 0, flat: market.flat ?? 0 }),
+          },
+          h('span', { className: 'dsh-zt-breadth__name' }, tx(t, 'breadth.market')),
+          h('span', { className: 'dsh-zt-breadth__counts' },
+            h('i', { className: 'is-up num' }, tx(t, 'breadth.up', { n: market.up ?? 0 })),
+            h('i', { className: 'is-down num' }, tx(t, 'breadth.down', { n: market.down ?? 0 }))))
+          : null)
     }
 
     function Stat({ label, value, tone }) {
@@ -1522,7 +1893,7 @@ window.__ModuleLoader__.load({
      * adds the box-selection gesture (drag → exact visible range) because the
      * library does not ship one.
      */
-    function DailyChart({ rows, onHover, onLeave, onRangeChange }) {
+    function DailyChart({ rows, onHover, onLeave, onRangeChange, precision = 2 }) {
       const hostRef = React.useRef(null)
       const chartRef = React.useRef(null)
       const rowsRef = React.useRef(rows)
@@ -1559,7 +1930,7 @@ window.__ModuleLoader__.load({
           return undefined
         }
         chartRef.current = chart
-        chart.setSymbol({ ticker: 'daily', pricePrecision: 2, volumePrecision: 0 })
+        chart.setSymbol({ ticker: 'daily', pricePrecision: precision, volumePrecision: 0 })
         chart.setPeriod({ span: 1, type: 'day' })
         chart.setDataLoader({
           getBars: ({ callback }) => {
@@ -1601,7 +1972,7 @@ window.__ModuleLoader__.load({
           kc.dispose(host)
           chartRef.current = null
         }
-      }, [])
+      }, [precision])
 
       React.useEffect(() => {
         const chart = chartRef.current
@@ -1727,7 +2098,7 @@ window.__ModuleLoader__.load({
 
       React.useEffect(() => {
         let cancelled = false
-        let last = lastRef.current !== undefined && lastRef.current.code === row.code ? lastRef.current : undefined
+        let last = lastRef.current !== undefined && lastRef.current.secid === row.secid ? lastRef.current : undefined
         if (last === undefined) setState({ loading: true, data: undefined, stale: false })
         const load = async () => {
           const result = await loadTimeline(row)
@@ -1786,6 +2157,8 @@ window.__ModuleLoader__.load({
       }, [view, row.secid])
 
       const points = state.data?.points ?? []
+      // MACD(5,10,3) over the minute closes; it shares this series with the SVG.
+      const macd = React.useMemo(() => macdOf(points), [points])
       const boundedHover = hoverIndex !== undefined && hoverIndex >= 0 && hoverIndex < points.length ? hoverIndex : undefined
       const shownIndex = boundedHover !== undefined ? boundedHover : points.length - 1
       const shown = shownIndex >= 0 ? points[shownIndex] : undefined
@@ -1804,13 +2177,17 @@ window.__ModuleLoader__.load({
           // No room to the right: keep the card inside the panel's right edge
           // instead of jumping across the row into the sidebar.
           left = rect.right - floatWidth - 14
+          // A watchlist row ends with its pin and remove buttons. The card must
+          // stay clear of that strip, or the pointer lands on the card (which
+          // stays open) instead of the button underneath it.
+          if (row.state === 'watch') left -= WATCH_ACTIONS_WIDTH
           if (left < 12) left = Math.max(12, window.innerWidth - floatWidth - 12)
         }
         let top = rect.top - 6
         if (top + floatHeight > window.innerHeight - 12) top = window.innerHeight - floatHeight - 12
         if (top < 12) top = 12
         return { left, top }
-      }, [rect, view, floatWidth, floatHeight])
+      }, [rect, view, floatWidth, floatHeight, row.state])
 
       const preClose = Number(state.data?.preClose) || (
         row.price !== undefined && typeof row.pct === 'number' && row.pct > -99
@@ -1820,6 +2197,9 @@ window.__ModuleLoader__.load({
       const priceTone = shown !== undefined && Number.isFinite(preClose)
         ? (Number(shown[1]) >= preClose ? 'up' : 'down')
         : 'flat'
+      // The hovered minute's change against the previous close, like the price line.
+      const hoverPct = shown === undefined ? undefined : changePctOf(shown[1], preClose)
+      const hoverTone = hoverPct === undefined ? 'flat' : hoverPct > 0 ? 'up' : hoverPct < 0 ? 'down' : 'flat'
       const switchView = (next) => {
         if (next === view) return
         setHoverIndex(undefined)
@@ -1878,8 +2258,8 @@ window.__ModuleLoader__.load({
               ? `${tx(t, 'float.seal')} ${row.fbt ?? '—'} · ${tx(t, 'float.fund')} ${money(row.fund)}`
               : `${tx(t, 'float.yesterday', { n: row.prevLbc ?? 0 })} · ${tx(t, 'float.today')} ${pctText(row.pct)}`
 
-      const ro = (label, value, className) => h('span', { className: 'dsh-zt-float__ro' },
-        h('span', { className: 'dsh-zt-float__ro-label' }, label),
+      const ro = (label, value, className, labelClass) => h('span', { className: 'dsh-zt-float__ro' },
+        h('span', { className: `dsh-zt-float__ro-label${labelClass !== undefined ? ` ${labelClass}` : ''}` }, label),
         h('b', { className: `num${className !== undefined ? ` ${className}` : ''}` }, value))
       const resetDailyView = () => {
         setDailyHover(undefined)
@@ -1907,7 +2287,7 @@ window.__ModuleLoader__.load({
           : null,
         h('span', { className: 'dsh-zt-float__spacer' }),
         h('span', { className: `dsh-zt-float__price is-${pctClass(row.pct)}` },
-          h('b', { className: 'num' }, row.price === undefined ? '—' : row.price.toFixed(2)),
+          h('b', { className: 'num' }, priceTextOf(row.price, row.kind)),
           h('span', { className: 'num' }, pctText(row.pct)))),
       h('div', { className: 'dsh-zt-float__views' },
         h('div', { className: 'dsh-zt-float__seg', role: 'group' },
@@ -1941,10 +2321,10 @@ window.__ModuleLoader__.load({
       view === 'daily'
         ? h('div', { className: `dsh-zt-float__readout is-daily${dailyBounded !== undefined ? ' is-hover' : ''}` },
           ro(tx(t, 'readout.date'), dailyShown?.date ?? '—'),
-          ro(tx(t, 'readout.open'), dailyShown === undefined ? '—' : Number(dailyShown.open).toFixed(2)),
-          ro(tx(t, 'readout.high'), dailyShown === undefined ? '—' : Number(dailyShown.high).toFixed(2)),
-          ro(tx(t, 'readout.low'), dailyShown === undefined ? '—' : Number(dailyShown.low).toFixed(2)),
-          ro(tx(t, 'readout.close'), dailyShown === undefined ? '—' : Number(dailyShown.close).toFixed(2),
+          ro(tx(t, 'readout.open'), priceTextOf(dailyShown?.open, row.kind)),
+          ro(tx(t, 'readout.high'), priceTextOf(dailyShown?.high, row.kind)),
+          ro(tx(t, 'readout.low'), priceTextOf(dailyShown?.low, row.kind)),
+          ro(tx(t, 'readout.close'), priceTextOf(dailyShown?.close, row.kind),
             dailyTone === 'up' ? 'is-up' : dailyTone === 'down' ? 'is-down' : undefined),
           ro(tx(t, 'readout.change'), dailyShown === undefined
             ? '—'
@@ -1956,11 +2336,20 @@ window.__ModuleLoader__.load({
           ro(tx(t, 'readout.turnover'), dailyShown === undefined || !(Number(dailyShown.turnover) > 0)
             ? '—'
             : `${Number(dailyShown.turnover).toFixed(2)}%`))
-        : h('div', { className: `dsh-zt-float__readout${boundedHover !== undefined ? ' is-hover' : ''}` },
+        : h('div', { className: `dsh-zt-float__readout is-minute${boundedHover !== undefined ? ' is-hover' : ''}` },
           ro(tx(t, 'readout.time'), shown?.[0] ?? '—'),
-          ro(tx(t, 'readout.price'), shown === undefined ? '—' : Number(shown[1]).toFixed(2), priceTone === 'up' ? 'is-up' : priceTone === 'down' ? 'is-down' : undefined),
-          ro(tx(t, 'readout.avg'), shown === undefined ? '—' : Number(shown[2]).toFixed(2)),
+          ro(tx(t, 'readout.price'), priceTextOf(shown === undefined ? undefined : Number(shown[1]), row.kind), priceTone === 'up' ? 'is-up' : priceTone === 'down' ? 'is-down' : undefined),
+          ro(tx(t, 'readout.change'), hoverPct === undefined ? '—' : pctText(hoverPct),
+            hoverTone === 'up' ? 'is-up' : hoverTone === 'down' ? 'is-down' : undefined),
+          ro(tx(t, 'readout.avg'), priceTextOf(shown === undefined ? undefined : Number(shown[2]), row.kind)),
           ro(tx(t, 'readout.volume'), shown === undefined ? '—' : `${formatLots(shown[3])} ${tx(t, 'unit.lots')}`)),
+      view === 'daily' ? null : h('div', {
+        className: `dsh-zt-float__readout is-macd${boundedHover !== undefined ? ' is-hover' : ''}`,
+      },
+      ro(tx(t, 'readout.dif'), macdText(macd.dif[shownIndex]), undefined, 'is-dif'),
+      ro(tx(t, 'readout.dea'), macdText(macd.dea[shownIndex]), undefined, 'is-dea'),
+      ro(tx(t, 'readout.macd'), macdText(macd.histogram[shownIndex]),
+        Number(macd.histogram[shownIndex]) >= 0 ? 'is-up' : Number(macd.histogram[shownIndex]) < 0 ? 'is-down' : undefined)),
       h('div', {
         className: `dsh-zt-float__chart${view === 'daily' ? ' is-daily' : ''}`,
         ref: chartRef,
@@ -1976,6 +2365,7 @@ window.__ModuleLoader__.load({
             : h(DailyChart, {
               key: dailyResetKey,
               rows: dailyRows,
+              precision: row.kind === 'fund' ? 3 : 2,
               onHover: (index) => setDailyHover((previous) => (previous === index ? previous : index)),
               onLeave: () => setDailyHover(undefined),
               onRangeChange: onDailyRange,
@@ -1984,7 +2374,7 @@ window.__ModuleLoader__.load({
           ? h('div', { className: 'dsh-zt-float__placeholder' }, tx(t, 'float.loading'))
           : state.data === undefined
             ? h('div', { className: 'dsh-zt-float__placeholder' }, tx(t, 'float.error'))
-            : h('div', { dangerouslySetInnerHTML: { __html: chartSvg(state.data, row, boundedHover) } })),
+            : h('div', { dangerouslySetInnerHTML: { __html: chartSvg(state.data, row, boundedHover, macd) } })),
 
       view === 'daily'
         ? h('div', { className: 'dsh-zt-float__legend is-daily' },
@@ -2002,19 +2392,70 @@ window.__ModuleLoader__.load({
         h('span', { className: 'dsh-zt-float__live' }, h('i'), tx(t, view === 'daily' ? 'float.daily' : 'float.live'))))
     }
 
-    /** Minute line + average + previous close, drawn as plain SVG. */
-    function chartSvg(timeline, row, hoverIndex) {
+    /** Exponential moving average over one price series. */
+    function emaOf(values, period) {
+      const length = Math.max(1, Math.round(period))
+      const k = 2 / (length + 1)
+      const out = new Array(values.length)
+      let previous
+      for (let i = 0; i < values.length; i += 1) {
+        const value = Number(values[i])
+        if (!Number.isFinite(value)) {
+          out[i] = previous
+          continue
+        }
+        previous = previous === undefined ? value : previous + (value - previous) * k
+        out[i] = previous
+      }
+      return out
+    }
+
+    /**
+     * MACD(5,10,3) over the minute closes: DIF = EMA5 − EMA10,
+     * DEA = EMA3(DIF), histogram = 2 × (DIF − DEA) as A-share charting does.
+     */
+    function macdOf(points, fast = 5, slow = 10, signal = 3) {
+      const closes = (Array.isArray(points) ? points : []).map((point) => {
+        const value = Number(point?.[1])
+        return Number.isFinite(value) ? value : undefined
+      })
+      const emaFast = emaOf(closes, fast)
+      const emaSlow = emaOf(closes, slow)
+      const dif = closes.map((unused, index) => (
+        Number.isFinite(emaFast[index]) && Number.isFinite(emaSlow[index])
+          ? emaFast[index] - emaSlow[index]
+          : undefined
+      ))
+      const dea = emaOf(dif, signal)
+      const histogram = dif.map((value, index) => (
+        Number.isFinite(value) && Number.isFinite(dea[index]) ? (value - dea[index]) * 2 : undefined
+      ))
+      return { dif, dea, histogram }
+    }
+
+    /** MACD numbers are small for cheap stocks and large for indices. */
+    function macdText(value) {
+      if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+      const abs = Math.abs(value)
+      return value.toFixed(abs >= 100 ? 2 : abs >= 1 ? 3 : 4)
+    }
+
+    /** Minute line + average + previous close + volume + MACD, drawn as plain SVG. */
+    function chartSvg(timeline, row, hoverIndex, macd) {
       const points = timeline?.points ?? []
       const derivedPreClose = row !== undefined && typeof row.price === 'number' && typeof row.pct === 'number' && row.pct > -99
         ? row.price / (1 + row.pct / 100)
         : 0
       const preClose = Number(timeline?.preClose) || derivedPreClose
       const width = 288
-      const height = 128
+      const height = 172
       const padTop = 8
-      const priceHeight = 84
+      const priceHeight = 82
       const volTop = padTop + priceHeight + 4
-      const volHeight = 18
+      const volHeight = 16
+      const macdTop = volTop + volHeight + 4
+      const macdHeight = 40
+      const macdCenter = macdTop + macdHeight / 2
       const closes = points.map((point) => Number(point[1])).filter((value) => Number.isFinite(value))
       const avgs = points.map((point) => Number(point[2])).filter((value) => Number.isFinite(value))
       if (closes.length === 0) return '<div class="dsh-zt-float__placeholder">—</div>'
@@ -2052,6 +2493,35 @@ window.__ModuleLoader__.load({
         const opacity = index === boundedHover ? '.9' : '.55'
         return `<rect x="${(x(index) - 0.9).toFixed(1)}" y="${(volTop + volHeight - barHeight).toFixed(1)}" width="1.8" height="${barHeight.toFixed(1)}" rx="0.6" fill="${fill}" opacity="${opacity}"/>`
       }).join('')
+      const series = macd ?? macdOf(points)
+      const finiteMacd = [...series.dif, ...series.dea, ...series.histogram].filter((value) => Number.isFinite(value))
+      const macdMax = Math.max(0.0001, ...finiteMacd.map((value) => Math.abs(value)))
+      const macdScale = (macdHeight / 2 - 2) / macdMax
+      const mi = (value) => macdCenter - value * macdScale
+      const macdBars = points.map((point, index) => {
+        const value = series.histogram[index]
+        if (!Number.isFinite(value)) return ''
+        const vy = mi(value)
+        const top = Math.min(macdCenter, vy)
+        const barHeight = Math.max(0.6, Math.abs(macdCenter - vy))
+        const fill = value >= 0 ? 'var(--dsh-zt-up)' : 'var(--dsh-zt-down)'
+        const opacity = index === boundedHover ? '.9' : '.5'
+        return `<rect x="${(x(index) - 0.9).toFixed(1)}" y="${top.toFixed(1)}" width="1.8" height="${barHeight.toFixed(1)}" rx="0.5" fill="${fill}" opacity="${opacity}"/>`
+      }).join('')
+      const macdLine = (values, stroke, opacity) => {
+        const segments = []
+        let started = false
+        for (let index = 0; index < values.length; index += 1) {
+          const value = values[index]
+          if (!Number.isFinite(value)) {
+            started = false
+            continue
+          }
+          segments.push(`${started ? 'L' : 'M'}${x(index).toFixed(1)},${mi(value).toFixed(1)}`)
+          started = true
+        }
+        return segments.length === 0 ? '' : `<path d="${segments.join(' ')}" fill="none" stroke="${stroke}" stroke-width="1" opacity="${opacity}" stroke-linejoin="round"/>`
+      }
       const crosshair = boundedHover < 0 ? '' : (() => {
         const point = points[boundedHover]
         const cx = x(boundedHover).toFixed(1)
@@ -2066,13 +2536,22 @@ window.__ModuleLoader__.load({
         const dotAvg = Number.isFinite(avg)
           ? `<circle cx="${cx}" cy="${y(avg).toFixed(1)}" r="2" fill="var(--dsh-zt-warn)" stroke="var(--dsw-alias-bg-layer-1)" stroke-width=".8"/>`
           : ''
-        return `<line x1="${cx}" y1="${padTop}" x2="${cx}" y2="${(volTop + volHeight).toFixed(1)}" stroke="var(--dsw-alias-label-secondary)" stroke-width="0.8" stroke-dasharray="2 2" opacity=".6"/>${dotPrice}${dotAvg}`
+        const dif = series.dif[boundedHover]
+        const dea = series.dea[boundedHover]
+        const dotDif = Number.isFinite(dif)
+          ? `<circle cx="${cx}" cy="${mi(dif).toFixed(1)}" r="2" fill="var(--dsh-zt-warn)" stroke="var(--dsw-alias-bg-layer-1)" stroke-width=".8"/>`
+          : ''
+        const dotDea = Number.isFinite(dea)
+          ? `<circle cx="${cx}" cy="${mi(dea).toFixed(1)}" r="2" fill="#4d6bfe" stroke="var(--dsw-alias-bg-layer-1)" stroke-width=".8"/>`
+          : ''
+        return `<line x1="${cx}" y1="${padTop}" x2="${cx}" y2="${(macdTop + macdHeight).toFixed(1)}" stroke="var(--dsw-alias-label-secondary)" stroke-width="0.8" stroke-dasharray="2 2" opacity=".6"/>${dotPrice}${dotAvg}${dotDif}${dotDea}`
       })()
       const grid = [0.25, 0.5, 0.75].map((ratio) => {
         const gy = (padTop + ratio * priceHeight).toFixed(1)
         return `<line x1="6" y1="${gy}" x2="${width - 6}" y2="${gy}" stroke="var(--dsw-alias-border-l1)" stroke-width="1"/>`
       }).join('')
       const label = (text, lx, ly, anchor) => `<text x="${lx}" y="${ly}" fill="var(--dsw-alias-label-secondary)" font-size="8.5" text-anchor="${anchor ?? 'start'}">${text}</text>`
+      const axisPrice = (value) => Number(value).toFixed(row?.kind === 'fund' ? 3 : 2)
       return `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="intraday">
         ${grid}
         <line x1="6" y1="${y(preClose).toFixed(1)}" x2="${width - 6}" y2="${y(preClose).toFixed(1)}" stroke="var(--dsw-alias-label-secondary)" stroke-width="0.8" stroke-dasharray="3 3" opacity=".55"/>
@@ -2081,9 +2560,14 @@ window.__ModuleLoader__.load({
         <path d="${pricePath}" fill="none" stroke="${color}" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
         <circle cx="${x(closes.length - 1).toFixed(1)}" cy="${y(last).toFixed(1)}" r="2.2" fill="${color}"/>
         ${bars}
+        <line x1="6" y1="${macdCenter.toFixed(1)}" x2="${width - 6}" y2="${macdCenter.toFixed(1)}" stroke="var(--dsw-alias-border-l1)" stroke-width="1" stroke-dasharray="2 2"/>
+        ${macdBars}
+        ${macdLine(series.dif, 'var(--dsh-zt-warn)', '.95')}
+        ${macdLine(series.dea, '#4d6bfe', '.9')}
         ${crosshair}
-        ${label(max.toFixed(2), 7, 14)}
-        ${label(min.toFixed(2), 7, padTop + priceHeight - 2)}
+        ${label(axisPrice(max), 7, 14)}
+        ${label(axisPrice(min), 7, padTop + priceHeight - 2)}
+        ${label('MACD(5,10,3)', 7, macdTop + 9)}
         ${label('09:30', 6, height - 4)}
         ${label('11:30/13:00', width / 2, height - 4, 'middle')}
         ${label('15:00', width - 6, height - 4, 'end')}
@@ -2095,6 +2579,18 @@ window.__ModuleLoader__.load({
       return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': true },
         h('path', { d: 'M13.5 2c.3 3.6-1.8 5.9-3.6 7.9-1.5 1.7-2.9 3.4-2.9 5.6 0 2.6 2 4.5 4.5 4.5S16 18 16 15.5c0-1.2-.4-2.3-1.1-3.3.2 1-.1 1.9-.7 2.6.2-3.2-1.1-5.6-2.6-7.3-.2 1.9-1 3.3-2 4.5.5-2.7.9-5.6 1.9-7.8C12.2 2.9 12.9 2.3 13.5 2Z' }),
         h('path', { d: 'M9 15.2c0-1.9 1.1-3.2 2.2-4.5.6 1.2 1 2.3 1 3.5 0 1.4-1 2.4-2.3 2.4-1 0-1.9-.6-1.9-1.4Z', opacity: 0.55 }))
+    }
+
+    /** Arrow up to a bar: pin one watchlist row to the top. */
+    function PinIcon(props) {
+      const size = props?.size ?? 13
+      return h('svg', {
+        width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+        strokeWidth: 2.4, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
+      },
+      h('path', { d: 'M5 4h14' }),
+      h('path', { d: 'M12 20V9' }),
+      h('path', { d: 'm7.5 13 4.5-4.5 4.5 4.5' }))
     }
 
     function readStoredTab() {
@@ -2111,9 +2607,45 @@ window.__ModuleLoader__.load({
 
     /** Direct-code market guess; the search result's QuoteID is preferred. */
     function secidForCode(code) {
-      return /^6/.test(String(code)) ? `1.${code}` : `0.${code}`
+      const value = String(code ?? '')
+      // Shanghai ETFs/LOFs/REITs are 5xxxxx; Shenzhen funds are 15/16/18xxxx.
+      if (/^5/.test(value)) return `1.${value}`
+      if (/^1[568]/.test(value)) return `0.${value}`
+      return /^6/.test(value) ? `1.${value}` : `0.${value}`
     }
 
+    /**
+     * An explicit symbol typed into the add box: `1.000001`, `sh000001`,
+     * `sz399001`, `bj899050`. A bare six-digit code is ambiguous (`000001` is
+     * both 平安银行 and 上证指数), so it is not resolved here.
+     */
+    function secidFromInput(text) {
+      const value = String(text ?? '').trim()
+      const direct = /^([01])\.(\d{6})$/.exec(value)
+      if (direct !== null) return `${direct[1]}.${direct[2]}`
+      const prefixed = /^(sh|sz|bj)(\d{6})$/i.exec(value)
+      if (prefixed === null) return undefined
+      // Shanghai is market 1; Shenzhen and Beijing are both market 0.
+      return `${prefixed[1].toLowerCase() === 'sh' ? '1' : '0'}.${prefixed[2]}`
+    }
+
+    /**
+     * Index / stock / fund from the code range, mirroring the Host: Shanghai
+     * indices `1.000xxx`, Shenzhen `0.399xxx`, Beijing `0.899xxx`; exchange
+     * funds `1.5xxxxx` and `0.15xxxx`/`0.16xxxx`/`0.18xxxx`.
+     */
+    function kindFromSecid(secid) {
+      const match = /^([01])\.(\d{6})$/.exec(String(secid ?? ''))
+      if (match === null) return 'stock'
+      const [, market, code] = match
+      if (market === '1' && code.startsWith('000')) return 'index'
+      if (market === '0' && (code.startsWith('399') || code.startsWith('899'))) return 'index'
+      if (market === '1' && code.startsWith('5')) return 'fund'
+      if (market === '0' && /^1[568]/.test(code)) return 'fund'
+      return 'stock'
+    }
+
+    /** Stored watchlist; entries are identified by secid, older rows are migrated. */
     function readWatchlist() {
       try {
         const raw = window.localStorage?.getItem(WATCH_KEY)
@@ -2123,14 +2655,17 @@ window.__ModuleLoader__.load({
         const list = []
         for (const item of parsed) {
           const code = String(item?.code ?? '')
-          if (!/^\d{6}$/.test(code) || seen.has(code)) continue
-          seen.add(code)
+          if (!/^\d{6}$/.test(code)) continue
+          const secid = typeof item?.secid === 'string' && /^\d\.\d{6}$/.test(item.secid) && item.secid.slice(2) === code
+            ? item.secid
+            : secidForCode(code)
+          if (seen.has(secid)) continue
+          seen.add(secid)
           list.push({
             code,
             name: typeof item?.name === 'string' ? item.name : '',
-            secid: typeof item?.secid === 'string' && /^\d\.\d{6}$/.test(item.secid)
-              ? item.secid
-              : secidForCode(code),
+            secid,
+            kind: (item?.kind === 'index' || item?.kind === 'stock' || item?.kind === 'fund') ? item.kind : kindFromSecid(secid),
           })
           if (list.length >= 80) break
         }
@@ -2141,6 +2676,33 @@ window.__ModuleLoader__.load({
     }
     function storeWatchlist(list) {
       try { window.localStorage?.setItem(WATCH_KEY, JSON.stringify(list)) } catch { /* storage is optional */ }
+    }
+
+    /**
+     * The pinned watchlist entry restored from storage. The key holds a secid;
+     * a six-digit code written by an earlier version resolves to the first
+     * watchlist entry with that code (stocks come first in the old data).
+     */
+    function readPinnedEntry() {
+      try {
+        const stored = window.localStorage?.getItem(PIN_KEY)
+        if (typeof stored !== 'string' || stored === '') return undefined
+        const list = readWatchlist()
+        const hit = /^\d\.\d{6}$/.test(stored)
+          ? list.find((entry) => entry.secid === stored)
+          : /^\d{6}$/.test(stored)
+            ? list.find((entry) => entry.code === stored && entry.kind !== 'index') ?? list.find((entry) => entry.code === stored)
+            : undefined
+        if (hit === undefined) {
+          storePinned(undefined)
+          return undefined
+        }
+        // Upgrade the stored key so the next load is unambiguous.
+        storePinned(hit.secid)
+        return hit
+      } catch {
+        return undefined
+      }
     }
 
     // -----------------------------------------------------------------------
@@ -2168,6 +2730,17 @@ window.__ModuleLoader__.load({
 }
 .dsh-zt-trigger__chev { display: inline-flex; color: var(--dsw-alias-label-secondary, #6b7280); transition: transform .15s ease; }
 .dsh-zt-trigger.is-open .dsh-zt-trigger__chev { transform: rotate(180deg); }
+.dsh-zt-trigger__pin { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 200px; overflow: hidden; }
+.dsh-zt-trigger__pin-name {
+  max-width: 78px; overflow: hidden; text-overflow: ellipsis; font-weight: 600;
+  color: var(--dsw-alias-label-primary, #1d2129);
+}
+@media (max-width: 1100px) { .dsh-zt-trigger__pin-name { display: none; } }
+.dsh-zt-trigger__pin-price { font-variant-numeric: tabular-nums; }
+.dsh-zt-trigger__pin-pct { font-variant-numeric: tabular-nums; font-weight: 600; }
+.dsh-zt-trigger__pin-pct.is-up { color: var(--dsh-zt-up); }
+.dsh-zt-trigger__pin-pct.is-down { color: var(--dsh-zt-down); }
+.dsh-zt-trigger__pin-pct.is-flat { color: var(--dsw-alias-label-secondary, #6b7280); }
 
 .dsh-zt-panel {
   position: fixed; z-index: 120; display: flex; flex-direction: column; overflow: hidden;
@@ -2178,12 +2751,12 @@ window.__ModuleLoader__.load({
 }
 @keyframes dsh-zt-drop { from { opacity: 0; transform: translateY(-6px) scale(.995); } to { opacity: 1; transform: none; } }
 
-.dsh-zt-head { display: flex; align-items: center; gap: 9px; padding: 10px 14px 8px; flex: none; }
+.dsh-zt-head { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; row-gap: 6px; padding: 10px 14px 8px; flex: none; }
 .dsh-zt-head__mark {
   width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; flex: none; color: #fff;
   background: var(--dsw-alias-state-error-primary, #e5484d);
 }
-.dsh-zt-head__title { font-size: 13.5px; font-weight: 650; }
+.dsh-zt-head__title { font-size: 13.5px; font-weight: 650; white-space: nowrap; }
 .dsh-zt-head__date {
   font-size: 10.5px; color: var(--dsw-alias-label-secondary, #6b7280); padding: 3px 7px; border-radius: 6px;
   background: var(--dsw-alias-bg-layer-2, #eef0f4);
@@ -2213,6 +2786,22 @@ window.__ModuleLoader__.load({
 .dsh-zt-stat__value.is-up { color: var(--dsw-alias-state-error-primary, #e5484d); }
 .dsh-zt-stat__value.is-warn { color: var(--dsw-alias-state-warn-primary, #d97706); }
 .dsh-zt-head__spacer { flex: 1; }
+.dsh-zt-breadth { display: flex; align-items: center; gap: 10px; flex: none; margin-right: 4px; }
+.dsh-zt-breadth__item { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; font-size: 10.5px; }
+.dsh-zt-breadth__market { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; font-size: 10.5px; }
+.dsh-zt-breadth__name { color: var(--dsw-alias-label-secondary, #6b7280); }
+.dsh-zt-breadth__pct { font-size: 11.5px; font-weight: 650; }
+.dsh-zt-breadth__pct.is-up { color: var(--dsw-alias-state-error-primary, #e5484d); }
+.dsh-zt-breadth__pct.is-down { color: var(--dsw-alias-state-success-primary, #0d9f74); }
+.dsh-zt-breadth__pct.is-flat { color: var(--dsw-alias-label-secondary, #6b7280); }
+.dsh-zt-breadth__counts { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; }
+.dsh-zt-breadth__counts i { font-style: normal; font-variant-numeric: tabular-nums; }
+.dsh-zt-breadth__counts .is-up { color: var(--dsw-alias-state-error-primary, #e5484d); }
+.dsh-zt-breadth__counts .is-down { color: var(--dsw-alias-state-success-primary, #0d9f74); }
+/* The whole-market counts are the point of this block, so they stay; the index
+   changes are the first thing to go when the header gets tight. */
+@media (max-width: 980px) { .dsh-zt-breadth__item { display: none; } }
+@media (max-width: 700px) { .dsh-zt-breadth { display: none; } }
 .dsh-zt-close {
   width: 26px; height: 26px; border: 0; border-radius: 7px; background: transparent; color: var(--dsw-alias-label-secondary, #6b7280);
   cursor: pointer; display: grid; place-items: center; font-size: 14px;
@@ -2316,29 +2905,87 @@ window.__ModuleLoader__.load({
   font: inherit; font-size: 11px; cursor: pointer; text-align: left;
 }
 .dsh-zt-watch__suggestion:hover { background: var(--dsw-alias-bg-layer-2, #eef0f4); }
-.dsh-zt-watch__suggestion-code { color: var(--dsw-alias-label-secondary, #6b7280); font-size: 10px; }
+.dsh-zt-watch__suggestion-main { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.dsh-zt-watch__suggestion-name {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dsh-zt-watch__suggestion-code { flex: none; color: var(--dsw-alias-label-secondary, #6b7280); font-size: 10px; }
+.dsh-zt-watch__ambiguous {
+  flex: none; font-size: 10.5px; line-height: 1.4;
+  color: var(--dsw-alias-state-warn-primary, #d97706);
+}
 .dsh-zt-watch__table { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; }
 .dsh-zt-watch__row {
-  display: grid; grid-template-columns: minmax(0, 1fr) 90px 90px 32px;
-  align-items: center; gap: 8px; height: 40px; padding: 0 4px;
+  display: grid; grid-template-columns: minmax(0, 1fr) 90px 90px 28px 28px;
+  align-items: center; gap: 8px; min-height: 40px; padding: 4px 4px;
   border-bottom: 1px solid var(--dsw-alias-border-l1, #e4e6eb);
 }
+.dsh-zt-watch__row.is-stock { min-height: 54px; padding-top: 5px; padding-bottom: 5px; }
+.dsh-zt-watch__row.is-pinned { background: color-mix(in srgb, var(--dsw-alias-brand-primary, #4d6bfe) 6%, transparent); }
 .dsh-zt-watch__head {
-  height: 30px; border-bottom: 1px solid var(--dsw-alias-border-l1, #e4e6eb);
+  height: 30px; min-height: 30px; border-bottom: 1px solid var(--dsw-alias-border-l1, #e4e6eb);
   font-size: 10px; color: var(--dsw-alias-label-secondary, #6b7280);
+  position: sticky; top: 0; z-index: 1; background: var(--dsw-alias-bg-layer-1, #fff);
 }
-.dsh-zt-watch__stock { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.dsh-zt-watch__stock { display: flex; flex-direction: column; justify-content: center; gap: 3px; min-width: 0; overflow: hidden; }
+.dsh-zt-watch__line { display: flex; align-items: center; gap: 7px; min-width: 0; overflow: hidden; }
+.dsh-zt-watch__meta { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; }
+.dsh-zt-watch__theme {
+  flex: none; font-size: 9px; line-height: 1; padding: 2px 4px; border-radius: 3px; white-space: nowrap;
+  color: var(--dsw-alias-brand-primary, #4d6bfe);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary, #4d6bfe) 10%, transparent);
+}
+.dsh-zt-watch__reason {
+  display: flex; align-items: center; gap: 4px;
+  min-width: 0; flex: 0 1 auto; font-size: 10px; color: var(--dsw-alias-label-secondary, #6b7280);
+}
+.dsh-zt-watch__reason-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dsh-zt-watch__reason-date {
+  flex: none; font-style: normal; font-size: 9px; padding: 1px 3px; border-radius: 3px;
+  background: var(--dsw-alias-bg-layer-2, #eef0f4);
+}
+@media (max-width: 720px) {
+  .dsh-zt-watch__row { grid-template-columns: minmax(0, 1fr) 68px 72px 26px 26px; gap: 6px; }
+  .dsh-zt-watch__code, .dsh-zt-watch__market { display: none; }
+}
 .dsh-zt-watch__name {
   font-size: 12.5px; font-weight: 600; color: var(--dsw-alias-label-primary, #1d2129);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .dsh-zt-watch__code { font-size: 10.5px; color: var(--dsw-alias-label-secondary, #6b7280); }
 .dsh-zt-watch__market {
-  font-size: 8.5px; line-height: 1; padding: 2px 4px; border-radius: 3px;
+  flex: none; font-size: 8.5px; line-height: 1; padding: 2px 4px; border-radius: 3px;
   color: var(--dsw-alias-label-secondary, #6b7280); background: var(--dsw-alias-bg-layer-2, #eef0f4);
 }
+.dsh-zt-watch__tag {
+  flex: none; font-size: 8.5px; line-height: 1; padding: 2px 4px; border-radius: 3px; white-space: nowrap;
+  color: var(--dsw-alias-brand-primary, #4d6bfe);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary, #4d6bfe) 12%, transparent);
+}
+.dsh-zt-watch__tag.is-index {
+  color: var(--dsw-alias-state-warn-primary, #d97706);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d97706) 12%, transparent);
+}
+.dsh-zt-watch__tag.is-fund {
+  color: var(--dsw-alias-state-success-primary, #0d9f74);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #0d9f74) 12%, transparent);
+}
+.dsh-zt-watch__hint { flex: none; font-size: 10.5px; line-height: 1.4; color: var(--dsw-alias-label-secondary, #6b7280); }
+.dsh-zt-watch__pin-head { text-align: center; white-space: nowrap; }
 .dsh-zt-watch__price { text-align: right; font-size: 12px; color: var(--dsw-alias-label-primary, #1d2129); }
 .dsh-zt-watch__pct { text-align: right; font-size: 12px; }
+.dsh-zt-watch__pin {
+  width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent;
+  color: var(--dsw-alias-label-secondary, #6b7280); cursor: pointer; display: grid; place-items: center;
+}
+.dsh-zt-watch__pin:hover { background: var(--dsw-alias-bg-layer-2, #eef0f4); color: var(--dsw-alias-label-primary, #1d2129); }
+.dsh-zt-watch__pin.is-on {
+  color: var(--dsw-alias-brand-primary, #4d6bfe);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary, #4d6bfe) 12%, transparent);
+}
+.dsh-zt-watch__pin:focus-visible, .dsh-zt-watch__remove:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary, #4d6bfe); outline-offset: 1px;
+}
 .dsh-zt-watch__remove {
   width: 24px; height: 24px; border: 0; border-radius: 6px; background: transparent;
   color: var(--dsw-alias-label-secondary, #6b7280); font-size: 12px; cursor: pointer;
@@ -2598,12 +3245,18 @@ window.__ModuleLoader__.load({
 .dsh-zt-float__readout.is-daily .dsh-zt-float__ro-label { font-size: 8.5px; line-height: 1.25; }
 .dsh-zt-float__readout.is-daily .dsh-zt-float__ro b { font-size: 10px; line-height: 1.3; white-space: nowrap; }
 .dsh-zt-float__readout.is-hover { color: var(--dsw-alias-label-primary, #1d2129); }
+.dsh-zt-float__readout.is-macd {
+  gap: 12px; padding-top: 0; padding-bottom: 0;
+}
+.dsh-zt-float__readout.is-minute { flex-wrap: wrap; row-gap: 2px; }
+.dsh-zt-float__ro-label.is-dif { color: var(--dsh-zt-warn); }
+.dsh-zt-float__ro-label.is-dea { color: #4d6bfe; }
 .dsh-zt-float__ro { display: inline-flex; align-items: baseline; gap: 3px; min-width: 0; }
 .dsh-zt-float__ro-label { color: var(--dsw-alias-label-secondary, #6b7280); }
 .dsh-zt-float__ro b { font-size: 10.5px; font-weight: 600; color: var(--dsw-alias-label-primary, #1d2129); }
 .dsh-zt-float__ro b.is-up { color: var(--dsw-alias-state-error-primary, #e5484d); }
 .dsh-zt-float__ro b.is-down { color: var(--dsw-alias-state-success-primary, #0d9f74); }
-.dsh-zt-float__chart { position: relative; padding: 2px 6px 0; min-height: 128px; cursor: crosshair; }
+.dsh-zt-float__chart { position: relative; padding: 2px 6px 0; min-height: 172px; cursor: crosshair; }
 .dsh-zt-float__chart.is-daily { min-height: 0; height: 250px; padding: 0 6px; user-select: none; }
 .dsh-zt-float__chart svg { display: block; width: 100%; height: auto; }
 .dsh-zt-daily__wrap { position: relative; width: 100%; height: 250px; }
@@ -2640,6 +3293,8 @@ window.__ModuleLoader__.load({
 
     return {
       inject: ['slots', 'locale'],
+      // Pure helpers exposed for the Host-side client tests (loaded without a page).
+      __test: { emaOf, macdOf, macdText, chartSvg, kindFromSecid, secidForCode, priceTextOf, changePctOf },
       apply(ctx) {
         ctx.effect(() => {
           const style = document.createElement('style')
