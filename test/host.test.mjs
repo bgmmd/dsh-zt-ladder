@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { assembleLadder, formatYmd, isAuctionSeal, limitPriceOf, limitRatioOf, marketStatusOf, normalizeDailyKlines, normalizeTencentDaily, parseTencentMinute, resolveConfig, shortTime, sortTabRows, sprintBoardLabel, __internal } from '../index.js'
+import { assembleLadder, breadthOf, clampAverage, formatYmd, isAuctionSeal, limitPriceOf, limitRatioOf, marketBreadthOf, marketStatusOf, marketSymbol, mergeLimitDownSnapshot, mergeRecentReasons, normalizeDailyKlines, normalizeTencentDaily, parseTencentMinute, platesOfReason, quotesBySecid, resolveConfig, searchResultsOf, securityKind, shortTime, sortTabRows, sprintBoardLabel, uniquePoolRows, __internal } from '../index.js'
 
 const settings = resolveConfig({ autoRefreshSec: 3 })
 
@@ -91,6 +91,37 @@ test('assembleLadder respects the configured tab set', () => {
     todayPool: today, prevPool: prev, zbPool: zb, settings: resolveConfig({ tabs: ['b1', 'b2'] }),
   })
   assert.deepEqual(tabs.map((tab) => tab.key), ['b1', 'b2'])
+})
+
+test('uniquePoolRows removes repeated pool rows without reordering', () => {
+  const rows = uniquePoolRows([
+    { c: '600001', m: 1, n: 'A', lbc: 1, lbt: 100 },
+    // Repeated while Eastmoney rebuilds the snapshot: the fresher row wins,
+    // but the stock keeps its original position in the list.
+    { c: '600001', m: 1, n: 'A', lbc: 1, lbt: 200 },
+    { c: '000001', m: 0, n: 'B', lbc: 1 },
+    // A stock and an index may share digits but not the market prefix.
+    { c: '000001', m: 1, n: '上证指数', lbc: 0 },
+    { c: '600002', m: 1, n: 'C', lbc: 1 },
+  ])
+  assert.deepEqual(rows.map((item) => `${item.m}.${item.c}`), ['1.600001', '0.000001', '1.000001', '1.600002'])
+  assert.equal(rows[0].lbt, 200, 'the fresher duplicate is kept in place')
+  assert.deepEqual(uniquePoolRows(undefined), [])
+})
+
+test('assembleLadder dedupes a pool that repeats stocks (Eastmoney quirk)', () => {
+  const duplicatedToday = [...today, today[0], today[0]]
+  const duplicatedPrev = [...prev, prev[0], prev[0], prev[6]]
+  const { tabs, rows, stats } = assembleLadder({
+    todayPool: duplicatedToday, prevPool: duplicatedPrev, zbPool: [], settings,
+  })
+  assert.deepEqual(stats, { limitUp: 8, broken: 0, prevLimitUp: 9, maxBoard: 7 })
+  const b1 = rows.filter((row) => row.tab === 'b1')
+  assert.equal(b1.length, 2, 'first-board rows are not repeated')
+  assert.equal(new Set(b1.map((row) => row.code)).size, b1.length)
+  const b2 = rows.filter((row) => row.tab === 'b2')
+  assert.deepEqual(b2.map((row) => row.code).sort(), ['600001', '600010', '600011'])
+  assert.equal(tabs.find((tab) => tab.key === 'b2').candidates, 3)
 })
 
 test('sortTabRows puts promoted rows first, ordered by seal time', () => {
@@ -218,14 +249,16 @@ test('normalizeTencentDaily maps qfq rows and derives change', () => {
   })
 })
 
-test('limit ratios follow the board and the ST flag', () => {
+test('limit ratios follow the board; ST now shares its board limit', () => {
   assert.equal(limitRatioOf('600000', '浦发银行'), 0.10)
   assert.equal(limitRatioOf('000001', '平安银行'), 0.10)
   assert.equal(limitRatioOf('300001', '特锐德'), 0.20)
   assert.equal(limitRatioOf('688001', '华兴源创'), 0.20)
   assert.equal(limitRatioOf('920001', '北交所样例'), 0.30)
-  assert.equal(limitRatioOf('600001', '*ST样例'), 0.05)
-  assert.equal(limitRatioOf('600002', 'ST样例'), 0.05)
+  // Main-board risk-warning stocks trade at ±10% nowadays (verified on live
+  // *ST quotes: 000826 0.66→0.59, 600180 0.96→0.86).
+  assert.equal(limitRatioOf('600001', '*ST样例'), 0.10)
+  assert.equal(limitRatioOf('600002', 'ST样例'), 0.10)
 })
 
 test('limit price rounds to a cent and board labels cover the ladder', () => {
@@ -250,4 +283,239 @@ test('limitDownRowOf maps the Eastmoney DT pool row', () => {
     lastSeal: '14:06:42', amount: 1.2e9, turnover: 12.14, industry: '小家电',
     state: 'limitdown', tab: 'limitdown', sealed: true,
   })
+})
+
+test('quotesBySecid keeps an index and a stock that share a code apart', () => {
+  const map = quotesBySecid([
+    { f2: 3592.8, f3: -0.72, f12: '000001', f13: 1, f14: '上证指数' },
+    { f2: 12.2, f3: 0.08, f12: '000001', f13: 0, f14: '平安银行' },
+    { f2: '-', f3: '-', f12: '600001', f13: 1, f14: '停牌样例' },
+    { f2: 1.23, f12: 'bad', f13: 0 },
+    null,
+  ])
+  assert.deepEqual([...map.keys()], ['1.000001', '0.000001'])
+  assert.deepEqual(map.get('1.000001'), { price: 3592.8, pct: -0.72, name: '上证指数' })
+  assert.deepEqual(map.get('0.000001'), { price: 12.2, pct: 0.08, name: '平安银行' })
+  assert.equal(quotesBySecid(undefined).size, 0)
+})
+
+test('searchResultsOf keeps A shares, indices and exchange funds, drops the rest', () => {
+  const results = searchResultsOf([
+    { Code: '000001', Name: '平安银行', QuoteID: '0.000001', Classify: 'AStock' },
+    { Code: '000001', Name: '上证指数', QuoteID: '1.000001', Classify: 'Index' },
+    { Code: '510300', Name: '沪深300ETF华泰柏瑞', QuoteID: '1.510300', Classify: 'Fund' },
+    { Code: '159915', Name: '创业板ETF易方达', QuoteID: '0.159915', Classify: 'Fund' },
+    { Code: '000001', Name: '华夏成长混合', QuoteID: '150.000001', Classify: 'OTCFUND' },
+    { Code: 'HSI', Name: '恒生指数', QuoteID: '100.HSI', Classify: 'Index' },
+    { Code: '000001', Name: '上证指数', QuoteID: '1.000001', Classify: 'Index' },
+    { Code: '920092', Name: '汉鑫科技', QuoteID: '0.920092', Classify: 'AStock' },
+  ])
+  assert.deepEqual(results, [
+    { code: '000001', name: '平安银行', secid: '0.000001', kind: 'stock' },
+    { code: '000001', name: '上证指数', secid: '1.000001', kind: 'index' },
+    { code: '510300', name: '沪深300ETF华泰柏瑞', secid: '1.510300', kind: 'fund' },
+    { code: '159915', name: '创业板ETF易方达', secid: '0.159915', kind: 'fund' },
+    { code: '920092', name: '汉鑫科技', secid: '0.920092', kind: 'stock' },
+  ])
+  // A `Fund` row that is not an exchange-listed fund range stays out.
+  assert.deepEqual(searchResultsOf([{ Code: '017512', Name: '场外联接', QuoteID: '150.017512', Classify: 'Fund' }]), [])
+  // Eastmoney classifies BSE indices as `34` and BSE stocks as `NEEQ`; the
+  // code range decides the kind, so both stay reachable.
+  assert.deepEqual(
+    searchResultsOf([
+      { Code: '899050', Name: '北证50', QuoteID: '0.899050', Classify: '34' },
+      { Code: '920092', Name: '汉鑫科技', QuoteID: '0.920092', Classify: 'NEEQ' },
+      { Code: '430047', Name: '诺思兰德', QuoteID: '0.430047', Classify: 'NEEQ' },
+      { Code: '399001', Name: '深证成指', QuoteID: '0.399001', Classify: 'Index' },
+    ]),
+    [
+      { code: '899050', name: '北证50', secid: '0.899050', kind: 'index' },
+      { code: '920092', name: '汉鑫科技', secid: '0.920092', kind: 'stock' },
+      { code: '430047', name: '诺思兰德', secid: '0.430047', kind: 'stock' },
+      { code: '399001', name: '深证成指', secid: '0.399001', kind: 'index' },
+    ],
+  )
+  const many = Array.from({ length: 12 }, (unused, i) => ({
+    Code: String(600000 + i), Name: `样例${i}`, QuoteID: `1.${600000 + i}`, Classify: 'AStock',
+  }))
+  assert.equal(searchResultsOf(many).length, 8)
+})
+
+test('marketSymbol follows the secid market, not the code prefix', () => {
+  assert.equal(marketSymbol('1.000001'), 'sh000001')
+  assert.equal(marketSymbol('0.000001'), 'sz000001')
+  assert.equal(marketSymbol('1.600000'), 'sh600000')
+  assert.equal(marketSymbol('0.399001'), 'sz399001')
+  assert.equal(marketSymbol('0.920092'), 'bj920092')
+  assert.equal(marketSymbol('0.899050'), 'bj899050')
+  assert.equal(marketSymbol('000001'), undefined)
+  assert.equal(marketSymbol('2.000001'), undefined)
+  assert.equal(marketSymbol(undefined), undefined)
+})
+
+test('securityKind separates index, exchange fund and stock code ranges', () => {
+  assert.equal(securityKind('1.000001'), 'index')
+  assert.equal(securityKind('1.000688'), 'index')
+  assert.equal(securityKind('0.399001'), 'index')
+  assert.equal(securityKind('0.899050'), 'index')
+  assert.equal(securityKind('0.000001'), 'stock')
+  assert.equal(securityKind('1.600000'), 'stock')
+  assert.equal(securityKind('0.300750'), 'stock')
+  assert.equal(securityKind('0.920092'), 'stock')
+  // Exchange-listed funds: Shanghai 5xxxxx, Shenzhen 15/16/18xxxx.
+  assert.equal(securityKind('1.510300'), 'fund')
+  assert.equal(securityKind('1.511990'), 'fund')
+  assert.equal(securityKind('0.159915'), 'fund')
+  assert.equal(securityKind('0.161725'), 'fund')
+  assert.equal(securityKind('0.180101'), 'fund')
+  assert.equal(securityKind('bad'), undefined)
+})
+
+test('breadthOf reads an index quote into price, change and advancers/decliners', () => {
+  const list = breadthOf([
+    { f2: 3609.42, f3: 0.24, f12: '000001', f13: 1, f14: '上证指数', f104: 1969, f105: 356, f106: 32 },
+    { f2: 10670.33, f3: 0.67, f12: '399001', f13: 0, f14: '深证成指', f104: 2551, f105: 342, f106: 48 },
+    { f2: 0, f3: 0, f12: '000001', f13: 0, f14: '平安银行' },
+    { f2: '-', f3: '-', f12: '600001', f13: 1, f14: '停牌样例' },
+    null,
+  ])
+  assert.equal(list.length, 3, 'rows without a number are dropped only when price/pct are broken')
+  assert.deepEqual(list[0], {
+    code: '000001', secid: '1.000001', name: '上证指数', price: 3609.42, pct: 0.24,
+    up: 1969, down: 356, flat: 32,
+  })
+  assert.deepEqual(list[1], {
+    code: '399001', secid: '0.399001', name: '深证成指', price: 10670.33, pct: 0.67,
+    up: 2551, down: 342, flat: 48,
+  })
+  assert.equal(list[2].up, undefined, 'a stock row carries no breadth counts')
+})
+
+test('platesOfReason splits 同花顺 reason types into theme tags', () => {
+  assert.deepEqual(platesOfReason('煤化工+化肥+控制权变更'), ['煤化工', '化肥', '控制权变更'])
+  assert.deepEqual(platesOfReason('量子科技+金融控股'), ['量子科技', '金融控股'])
+  assert.deepEqual(platesOfReason('华为鸿蒙、信创'), ['华为鸿蒙', '信创'])
+  assert.deepEqual(platesOfReason('其他'), [], 'the generic tag is dropped')
+  assert.deepEqual(platesOfReason(''), [])
+  assert.deepEqual(platesOfReason('a+b+c+d', 2), ['a', 'b'])
+  assert.deepEqual(platesOfReason('a+b', 0), [])
+})
+
+test('mergeRecentReasons keeps each day\'s date and lets the newest day win', () => {
+  const older = [
+    {
+      date: '2026-12-02',
+      map: new Map([['600001', { text: '二号原因+题材B', source: '10jqka', plates: ['二号原因', '题材B'] }]]),
+    },
+    {
+      date: '2026-12-03',
+      map: new Map([['600001', { text: '三号原因', source: '10jqka', plates: ['三号原因'] }]]),
+    },
+  ]
+  const prev = new Map([
+    // Only limited up on the previous session: it must keep that date.
+    ['600002', { text: '手工小笼包+中式面点', source: '10jqka', plates: ['手工小笼包', '中式面点'] }],
+    // Also limited up the day before; the previous session wins.
+    ['600003', { text: '昨日原因', source: '10jqka', plates: ['昨日原因'] }],
+  ])
+  const today = new Map([
+    ['600003', { text: '今日原因', source: 'xuangubao', plates: ['今日题材'] }],
+  ])
+  const map = mergeRecentReasons({
+    today, prev, older, dataDate: '2026-12-08', prevDate: '2026-12-07', maxLength: 160,
+  })
+  assert.deepEqual(map.get('600001'), {
+    text: '三号原因', source: '10jqka', plates: ['三号原因'], date: '2026-12-03',
+  })
+  assert.deepEqual(map.get('600002'), {
+    text: '手工小笼包+中式面点', source: '10jqka',
+    plates: ['手工小笼包', '中式面点'], date: '2026-12-07',
+  })
+  assert.deepEqual(map.get('600003'), {
+    text: '今日原因', source: 'xuangubao', plates: ['今日题材'], date: '2026-12-08',
+  })
+})
+
+test('mergeRecentReasons truncates text and drops empty reasons', () => {
+  const map = mergeRecentReasons({
+    today: new Map([
+      ['600001', { text: '一二三四五六七八九十', source: 'xuangubao', plates: [] }],
+      ['600002', { text: '', source: 'xuangubao', plates: [] }],
+    ]),
+    prev: new Map(),
+    older: [],
+    dataDate: '2026-12-08',
+    prevDate: '2026-12-07',
+    maxLength: 4,
+  })
+  assert.equal(map.get('600001').text, '一二三四…')
+  assert.equal(map.has('600002'), false)
+})
+
+test('quotesBySecid carries the Eastmoney industry and fund price precision', () => {
+  const map = quotesBySecid([
+    { f2: 12.2, f3: 0.08, f12: '000001', f13: 0, f14: '平安银行', f100: '银行Ⅱ' },
+    { f2: 3609.42, f3: 0.24, f12: '000001', f13: 1, f14: '上证指数' },
+    // ETFs quote three decimals; the old 2-decimal rounding would lose 4.071 → 4.07.
+    { f2: 4.071, f3: -0.42, f12: '510300', f13: 1, f14: '沪深300ETF华泰柏瑞' },
+  ])
+  assert.equal(map.get('0.000001').industry, '银行Ⅱ')
+  assert.equal('industry' in map.get('1.000001'), false, 'an index quote carries no industry')
+  assert.equal(map.get('1.510300').price, 4.071)
+})
+
+test('marketBreadthOf sums the three exchanges into whole-market counts', () => {
+  const rows = breadthOf([
+    { f2: 3618.29, f3: 0.49, f12: '000001', f13: 1, f14: '上证指数', f104: 2079, f105: 248, f106: 30 },
+    { f2: 10722.68, f3: 1.16, f12: '399001', f13: 0, f14: '深证成指', f104: 2700, f105: 204, f106: 37 },
+    { f2: 824.17, f3: 3.56, f12: '899050', f13: 0, f14: '北证50', f104: 352, f105: 6, f106: 0 },
+  ])
+  assert.deepEqual(marketBreadthOf(rows), { up: 5131, down: 458, flat: 67 })
+  // A quote without counts (a stock, or an index the source skipped) adds nothing.
+  const mixed = breadthOf([
+    { f2: 10, f3: 1, f12: '600001', f13: 1, f14: '停牌样例' },
+    { f2: 3618.29, f3: 0.49, f12: '000001', f13: 1, f14: '上证指数', f104: 2079, f105: 248, f106: 30 },
+  ])
+  assert.deepEqual(marketBreadthOf(mixed), { up: 2079, down: 248, flat: 30 })
+  assert.equal(marketBreadthOf([]), undefined)
+  assert.equal(marketBreadthOf(undefined), undefined)
+})
+
+test('mergeLimitDownSnapshot keeps opened stocks in the day\'s list', () => {
+  const seen = new Map()
+  const item = { c: '600001', m: 1, n: '样例股份', p: 9000, zdp: -10, days: 1, oc: 2, fund: 100, lbt: 140000, hybk: '软件' }
+  mergeLimitDownSnapshot(seen, [item], { now: 1000 })
+  assert.equal(seen.get('600001').sealed, true)
+  assert.equal(seen.get('600001').firstSeen, 1000)
+  // The stock opens the board: it leaves the live pool but stays in the day's list.
+  mergeLimitDownSnapshot(seen, [], { now: 5000 })
+  assert.equal(seen.get('600001').sealed, false)
+  assert.equal(seen.get('600001').firstSeen, 1000)
+  assert.equal(seen.get('600001').name, '样例股份')
+  // Re-sealing enriches the row without forgetting when it was first seen.
+  mergeLimitDownSnapshot(seen, [
+    { c: '600001', m: 1, n: '样例股份', p: 8900, zdp: -9.9, days: 2, oc: 3, fund: 200, lbt: 143000, hybk: '软件' },
+  ], { now: 9000 })
+  const row = seen.get('600001')
+  assert.equal(row.sealed, true)
+  assert.equal(row.openCount, 3)
+  assert.equal(row.firstSeen, 1000)
+  // BSE rows are filtered out when the config excludes them.
+  const withoutBse = new Map()
+  mergeLimitDownSnapshot(withoutBse, [{ c: '920092', m: 0, n: '北交样例', p: 10000, zdp: -30 }], { includeBJ: false })
+  assert.equal(withoutBse.size, 0)
+})
+
+test('clampAverage keeps a real VWAP and replaces an index amount/volume figure', () => {
+  const stock = [['09:30', 10, 10, 100], ['09:31', 10.5, 10.2, 200]]
+  assert.deepEqual(clampAverage(stock), stock)
+  // A stock's VWAP lives on the true high/low range, not the minute closes: a
+  // day that spiked and closed lower can sit outside the closes and must stay.
+  const spiky = [['09:30', 9.5, 9.7, 100], ['09:31', 9.4, 9.7, 10]]
+  assert.deepEqual(clampAverage(spiky), spiky)
+  const index = [['09:30', 3592.8, 1621.3, 10], ['09:31', 3600, 3596.5, 20]]
+  assert.deepEqual(clampAverage(index, 'index'), [['09:30', 3592.8, 3592.8, 10], ['09:31', 3600, 3596.5, 20]])
+  assert.deepEqual(clampAverage(index), index, 'only indices are clamped')
+  assert.deepEqual(clampAverage([], 'index'), [])
+  assert.deepEqual(clampAverage(undefined, 'index'), [])
 })

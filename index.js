@@ -17,6 +17,10 @@
  * @module dsh-zt-ladder
  */
 
+import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
 /** Same-origin JSON namespace owned by this plugin. */
 const ROUTE_PREFIX = '/dsh-zt-ladder/api'
 /** Every accepted body is a small JSON object. */
@@ -68,13 +72,34 @@ export const inject = ['webServer']
 
 /** Module-level caches: one Host process, one user. */
 const calendarCache = { at: 0, dates: [] }
-const reasonCache = { at: 0, key: '', map: new Map() }
+const reasonCache = { at: 0, key: '', loaded: false, merged: new Map(), today: new Map(), prev: new Map() }
+const thsDayCache = new Map()
 const ladderCache = { at: 0, data: undefined }
 const sprintCache = { at: 0, data: undefined }
 const SPRINT_GAP_PCT = 4
 const SPRINT_LIMIT = 40
-const limitDownCache = { date: '', at: 0, data: undefined, seen: new Map() }
+/** How many previous trading days the watchlist's "recent limit-up reason" looks at. */
+const RECENT_REASON_DAYS = 5
+const recentReasonCache = { key: '', at: 0, loaded: false, map: new Map() }
+let recentReasonInflight
+/** Index quotes used for the panel header: 上证/深成 for the change, 北证50 for the BSE breadth. */
+const BREADTH_SECIDS = ['1.000001', '0.399001', '0.899050']
+/** Only these two indices are displayed as quotes next to the whole-market counts. */
+const BREADTH_DISPLAY = ['1.000001', '0.399001']
+let lastBreadth = []
+let lastBreadthDate = ''
+const limitDownCache = { date: '', at: 0, data: undefined, seen: new Map(), backfilledDate: '' }
 let limitDownInflight
+/** How often the Host accumulates the DT pool; 0 disables the background tracker. */
+const LIMIT_DOWN_TRACK_MS = 5000
+/** Days of on-disk "ever seen" snapshots kept for restarts. */
+const LIMIT_DOWN_KEEP_DAYS = 3
+/** Cap on a day's remembered rows / on one backfill scan. */
+const LIMIT_DOWN_MAX_ROWS = 300
+const LIMIT_DOWN_SCAN_PAGES = 10
+let limitDownPersistAt = 0
+let limitDownPersistSig = ''
+let limitDownBackfillInflight
 const timelineCache = new Map()
 const timelineInflight = new Map()
 const dailyCache = new Map()
@@ -115,6 +140,21 @@ export function apply(ctx, config) {
       `dsh-zt-ladder: ${action} route`,
     )
   }
+  // The DT pool only lists stocks that are sealed *right now*, so the day's
+  // "touched limit-down" list has to be accumulated while the market is open.
+  // Track it in the Host (not only while the Client's tab is open) and persist
+  // it, so a panel that was closed or a DSH restart does not lose the morning.
+  ctx.effect(() => {
+    const tick = () => {
+      if (LIMIT_DOWN_TRACK_MS <= 0) return
+      if (marketStatusOf(shanghaiParts(Date.now())) !== 'open') return
+      void limitDownOf(settings).catch(() => {})
+    }
+    tick()
+    const timer = setInterval(tick, LIMIT_DOWN_TRACK_MS)
+    if (typeof timer.unref === 'function') timer.unref()
+    return () => clearInterval(timer)
+  }, 'dsh-zt-ladder: limit-down tracker')
 }
 
 /** Run one request: guard, parse, dispatch, reply. */
@@ -162,11 +202,21 @@ async function ladderOf(settings, body) {
 async function loadLadder(settings) {
   const now = Date.now()
   const dates = await resolveDates(settings, now)
-  const [todayPoolRaw, prevPoolRaw, zbPoolRaw] = await Promise.all([
+  const [todayPoolRaw, prevPoolRaw, zbPoolRaw, fetchedBreadth] = await Promise.all([
     fetchPool(settings, dates.dataDate),
     fetchPool(settings, dates.prevDate),
     fetchZbPool(settings, dates.dataDate),
+    // A slow index quote must not delay the ladder; the previous reading is
+    // reused for another refresh instead.
+    withDeadline(fetchIndexBreadth(settings).catch(() => []), 1200, []),
   ])
+  if (Array.isArray(fetchedBreadth) && fetchedBreadth.length > 0) {
+    lastBreadth = fetchedBreadth
+    lastBreadthDate = dates.dataDate
+  }
+  const breadthRows = lastBreadthDate === dates.dataDate ? lastBreadth : []
+  const breadth = breadthRows.filter((item) => BREADTH_DISPLAY.includes(item.secid))
+  const marketBreadth = marketBreadthOf(breadthRows)
   const todayPool = filterPools(todayPoolRaw, settings)
   const prevPool = filterPools(prevPoolRaw, settings)
   const zbPool = filterPools(zbPoolRaw, settings)
@@ -191,7 +241,7 @@ async function loadLadder(settings) {
     try {
       const quotes = await fetchQuotes(settings, greySecids)
       for (const row of assembled.rows) {
-        const quote = quotes.get(row.code)
+        const quote = quotes.get(row.secid)
         if (quote !== undefined) {
           row.price = quote.price
           row.pct = quote.pct
@@ -214,6 +264,8 @@ async function loadLadder(settings) {
     stats: assembled.stats,
     tabs: assembled.tabs,
     rows: assembled.rows,
+    breadth,
+    marketBreadth,
     autoRefreshSec: settings.autoRefreshSec,
     timelineRefreshSec: settings.timelineRefreshSec,
     reasonSources: reasonMap.size,
@@ -225,17 +277,50 @@ async function loadLadder(settings) {
 }
 
 /**
+ * Dedupe a pool snapshot by `secid`.
+ *
+ * Eastmoney's dated `getTopicZTPool` response can repeat a stock while it is
+ * being refreshed (observed: 59 rows for 36 stocks), which otherwise shows up
+ * as duplicate ladder rows after a refresh. When the repeated rows differ, the
+ * one with the later last-seal time wins, i.e. the fresher snapshot. Exported
+ * for its unit test.
+ */
+export function uniquePoolRows(rows) {
+  const at = new Map()
+  const list = []
+  for (const item of Array.isArray(rows) ? rows : []) {
+    const code = String(item?.c ?? '')
+    const key = code === '' ? undefined : `${Number(item?.m) || 0}.${code}`
+    if (key === undefined) {
+      list.push(item)
+      continue
+    }
+    const index = at.get(key)
+    if (index === undefined) {
+      at.set(key, list.length)
+      list.push(item)
+      continue
+    }
+    if ((Number(item?.lbt) || 0) > (Number(list[index]?.lbt) || 0)) list[index] = item
+  }
+  return list
+}
+
+/**
  * Pure assembly of the seven tabs from the three pools.
  * Exported for unit tests.
  */
 export function assembleLadder({ todayPool, prevPool, zbPool, reasonMap = new Map(), settings = DEFAULTS, dates, now = Date.now() }) {
-  const todayByCode = new Map((todayPool ?? []).map((item) => [String(item.c), item]))
-  const zbByCode = new Map((zbPool ?? []).map((item) => [String(item.c), item]))
+  const todayRows = uniquePoolRows(todayPool)
+  const prevRows = uniquePoolRows(prevPool)
+  const zbRows = uniquePoolRows(zbPool)
+  const todayByCode = new Map(todayRows.map((item) => [String(item.c), item]))
+  const zbByCode = new Map(zbRows.map((item) => [String(item.c), item]))
   const rows = []
   const tabs = []
   const wanted = new Set(Array.isArray(settings.tabs) && settings.tabs.length > 0 ? settings.tabs : DEFAULTS.tabs)
 
-  const firstBoards = (todayPool ?? []).filter((item) => item.lbc === 1)
+  const firstBoards = todayRows.filter((item) => item.lbc === 1)
   if (wanted.has('b1')) {
     tabs.push({ key: 'b1', label: '首板', candidates: firstBoards.length, promoted: firstBoards.length })
     for (const item of firstBoards) {
@@ -246,7 +331,7 @@ export function assembleLadder({ todayPool, prevPool, zbPool, reasonMap = new Ma
   for (const meta of LEVELS) {
     if (meta.key === 'b1' || !wanted.has(meta.key)) continue
     const isTop = meta.key === 'b7'
-    const candidates = (prevPool ?? []).filter((item) => (isTop ? item.lbc >= 6 : item.lbc === meta.level - 1))
+    const candidates = prevRows.filter((item) => (isTop ? item.lbc >= 6 : item.lbc === meta.level - 1))
     let promotedCount = 0
     const tabRows = []
     for (const candidate of candidates) {
@@ -270,14 +355,14 @@ export function assembleLadder({ todayPool, prevPool, zbPool, reasonMap = new Ma
     rows.unshift(...sortTabRows(b1Rows))
   }
 
-  const maxBoard = (todayPool ?? []).reduce((max, item) => Math.max(max, Number(item.lbc) || 0), 0)
+  const maxBoard = todayRows.reduce((max, item) => Math.max(max, Number(item.lbc) || 0), 0)
   return {
     tabs,
     rows,
     stats: {
-      limitUp: (todayPool ?? []).length,
-      broken: (zbPool ?? []).length,
-      prevLimitUp: (prevPool ?? []).length,
+      limitUp: todayRows.length,
+      broken: zbRows.length,
+      prevLimitUp: prevRows.length,
       maxBoard,
     },
   }
@@ -370,45 +455,88 @@ function reasonOf(item, reasonMap, settings) {
 // Reasons: XuanGuBao → 10jqka → Eastmoney industry
 // ---------------------------------------------------------------------------
 
-async function reasonMapOf(settings, dates) {
-  const key = `${dates.dataDate}:${dates.prevDate}`
-  const ttl = Math.max(10, settings.reasonRefreshSec) * 1000
-  if (reasonCache.map.size > 0 && reasonCache.key === key && Date.now() - reasonCache.at < ttl) {
-    return reasonCache.map
-  }
-
-  const [xgb, thsToday, thsPrev] = await Promise.all([
-    fetchXgb(settings).catch(() => []),
-    fetchThs(settings, dates.dataDate).catch(() => []),
-    fetchThs(settings, dates.prevDate).catch(() => []),
-  ])
-
+/** One 同花顺 day's rows → code → reason. `splitPlates` also derives theme tags. */
+function thsMapOf(rows, splitPlates) {
   const map = new Map()
-  for (const item of [...thsPrev, ...thsToday]) {
+  for (const item of Array.isArray(rows) ? rows : []) {
     const code = String(item?.code ?? '')
     const text = typeof item?.reason_type === 'string' ? item.reason_type.trim() : ''
-    if (code !== '' && text !== '') {
-      map.set(code, { text, source: '10jqka', plates: [] })
-    }
+    // `其他` carries no information; treat it as a missing reason.
+    if (!/^\d{6}$/.test(code) || text === '' || text === '其他') continue
+    map.set(code, { text, source: '10jqka', plates: splitPlates ? platesOfReason(text) : [] })
   }
-  for (const item of xgb) {
+  return map
+}
+
+/** 选股宝 rows → code → reason (only when it still has a usable text/plates pair). */
+function xgbMapOf(xgb) {
+  const map = new Map()
+  for (const item of Array.isArray(xgb) ? xgb : []) {
     const code = String(item?.symbol ?? '').split('.')[0]
     if (code === '') continue
     const reason = item?.surge_reason
     const text = typeof reason?.stock_reason === 'string' ? reason.stock_reason.trim() : ''
+    if (text === '' || text === '其他') continue
     const plates = Array.isArray(reason?.related_plates)
       ? reason.related_plates
         .map((plate) => (typeof plate?.plate_name === 'string' ? plate.plate_name.trim() : ''))
         .filter((name) => name !== '')
         .slice(0, 2)
       : []
-    if (text !== '') map.set(code, { text, source: 'xuangubao', plates })
-    else if (plates.length > 0) map.set(code, { text: plates.join(' / '), source: 'xuangubao', plates })
+    map.set(code, { text, source: 'xuangubao', plates })
   }
+  return map
+}
+
+/**
+ * One load produces three views of the same upstream rows, so callers do not
+ * have to care which day a reason belongs to:
+ * - `merged`: yesterday's pool overridden by today's (the ladder's contract);
+ * - `today`: today's pool only, with theme tags split out;
+ * - `prev`: the previous session's pool, with theme tags split out.
+ * This is what keeps a yesterday-only stock from being stamped with today's date.
+ */
+async function reasonMapsOf(settings, dates) {
+  const key = `${dates.dataDate}:${dates.prevDate}`
+  const ttl = Math.max(10, settings.reasonRefreshSec) * 1000
+  if (reasonCache.loaded && reasonCache.key === key && Date.now() - reasonCache.at < ttl) {
+    return reasonCache
+  }
+  const [xgb, thsToday, prev] = await Promise.all([
+    fetchXgb(settings).catch(() => []),
+    fetchThs(settings, dates.dataDate).catch(() => []),
+    thsDayMapOf(settings, dates.prevDate).catch(() => new Map()),
+  ])
+  const today = new Map(thsMapOf(thsToday, true))
+  for (const [code, hit] of xgbMapOf(xgb)) today.set(code, hit)
+
+  // The ladder has always seen 10jqka rows without split plates (its theme
+  // statistics then fall back to the industry); keep that shape for it.
+  const merged = new Map()
+  for (const [code, hit] of prev) merged.set(code, { ...hit, plates: [] })
+  for (const [code, hit] of thsMapOf(thsToday, false)) merged.set(code, hit)
+  for (const [code, hit] of today) merged.set(code, hit)
 
   reasonCache.at = Date.now()
   reasonCache.key = key
-  reasonCache.map = map
+  reasonCache.loaded = true
+  reasonCache.merged = merged
+  reasonCache.today = today
+  reasonCache.prev = prev
+  return reasonCache
+}
+
+async function reasonMapOf(settings, dates) {
+  return (await reasonMapsOf(settings, dates)).merged
+}
+
+/** Closed sessions never change: fetch 同花顺's pool for one date at most once. */
+async function thsDayMapOf(settings, date) {
+  const cached = thsDayCache.get(date)
+  if (cached !== undefined) return cached
+  const map = thsMapOf(await fetchThs(settings, date), true)
+  thsDayCache.set(date, map)
+  if (thsDayCache.size > 30) thsDayCache.delete(thsDayCache.keys().next().value)
   return map
 }
 
@@ -424,6 +552,100 @@ async function fetchThs(settings, date) {
   const json = await getJson(url, HEADERS_THS, settings.httpTimeoutMs)
   if (json?.status_code !== 0) return []
   return Array.isArray(json?.data?.info) ? json.data.info : []
+}
+
+/**
+ * Theme tags out of a reason text: 同花顺 joins concepts with `+`/`、`
+ * (`煤化工+化肥+控制权变更`), 选股宝 ships them separately.
+ */
+export function platesOfReason(text, limit = 3) {
+  return String(text ?? '')
+    .split(/[+＋、,，/|]/)
+    .map((part) => part.trim())
+    .filter((part) => part !== '' && part !== '其他')
+    .slice(0, Math.max(0, Number(limit) || 0))
+}
+
+/**
+ * Merge the per-day reason maps into one code → most-recent-reason map.
+ * Exported for tests: the previous session must keep its own date and theme
+ * tags, and a more recent day must win over an older one.
+ *
+ * @param {object} input
+ * @param {Map} input.today code → reason for the data date.
+ * @param {Map} input.prev code → reason for the previous session.
+ * @param {Array<{date: string, map: Map}>} input.older older sessions, oldest first.
+ * @param {string} input.dataDate `YYYY-MM-DD` stamp for today's reasons.
+ * @param {string} input.prevDate `YYYY-MM-DD` stamp for the previous session.
+ * @param {number} input.maxLength text truncation.
+ */
+export function mergeRecentReasons({ today = new Map(), prev = new Map(), older = [], dataDate, prevDate, maxLength = 160 }) {
+  const map = new Map()
+  const stamp = (source, date) => {
+    for (const [code, hit] of source) {
+      const text = truncate(hit?.text ?? '', maxLength)
+      if (text === '') continue
+      map.set(code, { ...hit, text, date })
+    }
+  }
+  // Oldest first, so a more recent limit-up overwrites an older one.
+  for (const day of Array.isArray(older) ? older : []) stamp(day.map, day.date)
+  stamp(prev, prevDate)
+  stamp(today, dataDate)
+  return map
+}
+
+/** Build the merged watchlist reason map and cache it. */
+async function buildRecentReasons(settings, dates) {
+  const { today, prev } = await reasonMapsOf(settings, dates)
+  const calendar = await tradingCalendar(settings).catch(() => [])
+  const window = calendar
+    .filter((date) => date <= dates.dataDate)
+    .slice(-(RECENT_REASON_DAYS + 1))
+    .filter((date) => date !== dates.dataDate)
+  const older = window.filter((date) => date !== dates.prevDate)
+  const maps = await Promise.all(older.map((date) => thsDayMapOf(settings, date).catch(() => new Map())))
+  const map = mergeRecentReasons({
+    today,
+    prev,
+    older: older.map((date, index) => ({ date: formatYmd(date), map: maps[index] })),
+    dataDate: formatYmd(dates.dataDate),
+    prevDate: formatYmd(dates.prevDate),
+    maxLength: settings.maxReasonLength,
+  })
+  recentReasonCache.key = dates.dataDate
+  recentReasonCache.at = Date.now()
+  recentReasonCache.loaded = true
+  recentReasonCache.map = map
+  return map
+}
+
+/** Rebuild the watchlist reason map, sharing one in-flight build between callers. */
+function refreshRecentReasons(settings, dates) {
+  if (recentReasonInflight !== undefined) return recentReasonInflight
+  recentReasonInflight = buildRecentReasons(settings, dates).finally(() => {
+    recentReasonInflight = undefined
+  })
+  return recentReasonInflight
+}
+
+/**
+ * Most recent limit-up reason per stock for the watchlist: today from the
+ * usual reason sources, the prior trading days from 同花顺's dated limit-up
+ * pool (its `reason_type` carries the themes as well).
+ *
+ * Stale-while-revalidate: an existing map is returned immediately and refreshed
+ * in the background, so a 3-second watch poll never blocks on the reason fanout.
+ */
+async function recentReasonsOf(settings) {
+  const now = Date.now()
+  const dates = await resolveDates(settings, now)
+  const ttl = Math.max(120, settings.reasonRefreshSec * 4) * 1000
+  if (recentReasonCache.loaded && recentReasonCache.key === dates.dataDate) {
+    if (now - recentReasonCache.at >= ttl) void refreshRecentReasons(settings, dates).catch(() => {})
+    return recentReasonCache.map
+  }
+  return refreshRecentReasons(settings, dates)
 }
 
 // ---------------------------------------------------------------------------
@@ -566,49 +788,143 @@ async function fetchZbPool(settings, date) {
   return Array.isArray(json?.data?.pool) ? json.data.pool : []
 }
 
+/**
+ * Index a batch quote response by `market.code`. A bare code is ambiguous —
+ * `000001` is both 平安银行 (`0.000001`) and 上证指数 (`1.000001`) — so every
+ * caller looks a quote up by secid.
+ */
+export function quotesBySecid(rows) {
+  const map = new Map()
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const code = String(row?.f12 ?? '')
+    const market = String(row?.f13 ?? '')
+    if (!/^\d{6}$/.test(code) || !/^[01]$/.test(market)) continue
+    if (typeof row?.f2 !== 'number' || !Number.isFinite(row.f2)) continue
+    const quote = {
+      // Funds quote three decimals (ETF 4.071); stocks/indices are unaffected.
+      price: round(row.f2, 3),
+      pct: round(row.f3),
+      name: typeof row.f14 === 'string' ? row.f14 : undefined,
+    }
+    if (typeof row.f100 === 'string' && row.f100 !== '') quote.industry = row.f100
+    map.set(`${market}.${code}`, quote)
+  }
+  return map
+}
+
 /** Batch live quotes; 60 ids per request. */
 async function fetchQuotes(settings, secids) {
   const map = new Map()
   const unique = [...new Set(secids)]
   for (let i = 0; i < unique.length; i += 60) {
     const chunk = unique.slice(i, i + 60)
-    const url = `https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&secids=${chunk.join(',')}&fields=f2,f3,f12,f13,f14&ut=fa5fd1943c7b386f172d6893dbfba10b`
+    const url = `https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&secids=${chunk.join(',')}&fields=f2,f3,f12,f13,f14,f100&ut=fa5fd1943c7b386f172d6893dbfba10b`
     const json = await getJson(url, HEADERS_EM, settings.httpTimeoutMs)
-    for (const row of json?.data?.diff ?? []) {
-      if (typeof row?.f2 === 'number' && Number.isFinite(row.f2)) {
-        map.set(String(row.f12), {
-          price: round(row.f2),
-          pct: round(row.f3),
-          name: typeof row.f14 === 'string' ? row.f14 : undefined,
-        })
-      }
-    }
+    for (const [secid, quote] of quotesBySecid(json?.data?.diff)) map.set(secid, quote)
   }
   return map
 }
 
 /**
+ * Broad-market index rows: price, change and advancers / decliners / unchanged
+ * from Eastmoney `f104`/`f105`/`f106`. Those three fields are the market's
+ * breadth (沪市 / 深市), not the index's own constituents: for 上证指数 and
+ * 深证成指 they add up to the whole exchange, which is what the header wants.
+ */
+export function breadthOf(rows) {
+  const list = []
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const code = String(row?.f12 ?? '')
+    const market = String(row?.f13 ?? '')
+    if (!/^\d{6}$/.test(code) || !/^[01]$/.test(market)) continue
+    const price = Number(row?.f2)
+    const pct = Number(row?.f3)
+    if (!Number.isFinite(price) || !Number.isFinite(pct)) continue
+    const count = (value) => (Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : undefined)
+    list.push({
+      code,
+      secid: `${market}.${code}`,
+      name: typeof row?.f14 === 'string' ? row.f14 : '',
+      price: round(price),
+      pct: round(pct),
+      up: count(row?.f104),
+      down: count(row?.f105),
+      flat: count(row?.f106),
+    })
+  }
+  return list
+}
+
+/**
+ * Whole A-share market breadth (沪 + 深 + 京) out of the index rows. Eastmoney
+ * reports each index's `f104`/`f105`/`f106` as its whole market's advancers /
+ * decliners / unchanged, so summing 上证指数 + 深证成指 + 北证50 gives the
+ * whole market. Rows without counts (or an unreachable index) are skipped.
+ */
+export function marketBreadthOf(rows) {
+  let up = 0
+  let down = 0
+  let flat = 0
+  let seen = false
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (row?.up === undefined && row?.down === undefined) continue
+    seen = true
+    up += Number(row.up) || 0
+    down += Number(row.down) || 0
+    flat += Number(row.flat) || 0
+  }
+  return seen ? { up, down, flat } : undefined
+}
+
+/** Index summary for the panel header; one ulist request. */
+async function fetchIndexBreadth(settings) {
+  const url = `https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&secids=${BREADTH_SECIDS.join(',')}&fields=f2,f3,f12,f13,f14,f104,f105,f106&ut=fa5fd1943c7b386f172d6893dbfba10b`
+  const json = await getJson(url, HEADERS_EM, settings.httpTimeoutMs)
+  return breadthOf(json?.data?.diff)
+}
+
+/** Beijing exchange stock ranges: 43/83/87/88/920, always Eastmoney market 0. */
+function isBseStockCode(code) {
+  return /^(4|8|920)/.test(String(code ?? '')) && !String(code ?? '').startsWith('899')
+}
+
+/**
+ * A shares and A-share market indices from Eastmoney's suggest rows. The kind
+ * comes from the code range rather than Eastmoney's `Classify`, which is
+ * inconsistent across venues (`Index` for Shanghai/Shenzhen indices, `34` for
+ * BSE indices, `NEEQ` for BSE stocks). Funds, OTC funds and overseas listings
+ * are dropped, so an index and a stock that share code `000001` both stay.
+ */
+export function searchResultsOf(rows) {
+  const results = []
+  for (const item of Array.isArray(rows) ? rows : []) {
+    const code = String(item?.Code ?? '')
+    const secid = String(item?.QuoteID ?? '')
+    if (!/^\d{6}$/.test(code) || !/^[01]\.\d{6}$/.test(secid) || secid.slice(2) !== code) continue
+    const classify = String(item?.Classify ?? '')
+    const kind = securityKind(secid)
+    if (kind === undefined) continue
+    if (kind === 'stock') {
+      const tradable = classify === 'AStock' || (classify === 'NEEQ' && isBseStockCode(code))
+      if (!tradable) continue
+    } else if (kind === 'fund' && classify !== 'Fund') continue
+    if (results.some((entry) => entry.secid === secid)) continue
+    results.push({ code, name: String(item?.Name ?? ''), secid, kind })
+    if (results.length >= 8) break
+  }
+  return results
+}
+
+/**
  * Eastmoney symbol search, used by the watchlist add box. Free-text input
- * (code, name or pinyin) is resolved to A-share `{ code, name, secid }` rows.
+ * (code, name or pinyin) is resolved to `{ code, name, secid, kind }` rows.
  */
 async function searchStocks(settings, query) {
   const text = String(query ?? '').trim()
   if (text === '' || text.length > 40) return []
   const url = `https://searchapi.eastmoney.com/api/suggest/get?input=${encodeURIComponent(text)}&type=14&token=D43BF722C8E33BDC906FB84D85E326E8&count=10`
   const json = await getJson(url, HEADERS_EM, settings.httpTimeoutMs)
-  const rows = json?.QuotationCodeTable?.Data
-  if (!Array.isArray(rows)) return []
-  const results = []
-  for (const item of rows) {
-    const code = String(item?.Code ?? '')
-    const secid = String(item?.QuoteID ?? '')
-    if (!/^\d{6}$/.test(code) || !/^\d\.\d{6}$/.test(secid)) continue
-    if (String(item?.Classify ?? '') !== 'AStock') continue
-    if (results.some((entry) => entry.code === code && entry.secid === secid)) continue
-    results.push({ code, name: String(item?.Name ?? ''), secid })
-    if (results.length >= 8) break
-  }
-  return results
+  return searchResultsOf(json?.QuotationCodeTable?.Data)
 }
 
 async function searchOf(settings, body) {
@@ -619,29 +935,63 @@ async function searchOf(settings, body) {
   }
 }
 
+/** Resolve to a fallback after `ms`, used to keep refresh paths non-blocking. */
+function withDeadline(promise, ms, fallback) {
+  return Promise.race([
+    promise,
+    new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(fallback), ms)
+      if (typeof timer.unref === 'function') timer.unref()
+    }),
+  ])
+}
+
 /** Batch quotes for the watchlist; names fill in after a direct code add. */
 async function watchOf(settings, body) {
   const raw = Array.isArray(body?.secids) ? body.secids : []
   const secids = [...new Set(raw.map((value) => String(value)))]
     .filter((value) => /^\d\.\d{6}$/.test(value))
     .slice(0, 80)
-  if (secids.length === 0) return { ok: true, quotes: [] }
+  // Clock-only phase, so a caller that keeps polling outside trading hours
+  // (the pinned quote in the header trigger) can slow down without a calendar
+  // lookup or an extra pool probe on every tick.
+  const marketOpen = marketStatusOf(shanghaiParts(Date.now())) === 'open'
+  if (secids.length === 0) return { ok: true, quotes: [], marketOpen }
+  // The watchlist tab also shows themes and the most recent limit-up reason;
+  // the pinned-quote poller does not need them and must stay cheap. ETFs and
+  // indices are never in a limit-up pool, so only stocks trigger the fan-out.
+  const withReason = body?.withReason === true && secids.some((secid) => securityKind(secid) === 'stock')
   try {
-    const map = await fetchQuotes(settings, secids)
+    const reasonsPromise = withReason ? recentReasonsOf(settings).catch(() => new Map()) : Promise.resolve(new Map())
+    const [map, reasons] = await Promise.all([
+      fetchQuotes(settings, secids),
+      // A cold reason fan-out must not hold the quote reply: the next 3s poll
+      // already has the cached map.
+      withDeadline(reasonsPromise, 1500, undefined),
+    ])
+    const reasonMap = reasons instanceof Map ? reasons : new Map()
     const quotes = secids.map((secid) => {
       const code = secid.slice(2)
-      const hit = map.get(code)
+      const hit = map.get(secid)
+      const kind = securityKind(secid)
+      const reason = kind === 'stock' ? reasonMap.get(code) : undefined
       return {
         code,
         secid,
         name: hit?.name,
         price: hit?.price,
         pct: hit?.pct,
+        kind,
+        industry: hit?.industry,
+        reason: reason?.text,
+        reasonSource: reason?.source,
+        reasonDate: reason?.date,
+        plates: reason?.plates,
       }
     })
-    return { ok: true, quotes }
+    return { ok: true, quotes, marketOpen }
   } catch (error) {
-    return { ok: false, error: 'quotes', detail: describe(error) }
+    return { ok: false, error: 'quotes', detail: describe(error), marketOpen }
   }
 }
 
@@ -649,12 +999,17 @@ async function watchOf(settings, body) {
  * Sprint (about to seal)
  * ------------------------------------------------------------------------- */
 
-/** Daily price limit ratio: main 10%, ChiNext/STAR 20%, BSE 30%, main ST 5%. */
+/**
+ * Daily price limit ratio: main board 10%, ChiNext/STAR 20%, BSE 30%.
+ *
+ * Risk-warning (ST) stocks used to trade with a 5% limit on the main board, but
+ * they now follow their board's limit (a live sample of *ST main-board quotes
+ * shows ±10%); only the board decides the ratio.
+ */
 export function limitRatioOf(code, name) {
-  const text = String(name ?? '')
+  void name
   if (/^(4|8|920)/.test(String(code))) return 0.30
   if (/^(300|301|688|689)/.test(String(code))) return 0.20
-  if (/ST/i.test(text)) return 0.05
   return 0.10
 }
 
@@ -806,6 +1161,153 @@ async function fetchDtPool(settings, date) {
   return Array.isArray(json?.data?.pool) ? json.data.pool : []
 }
 
+/**
+ * Merge one DT-pool snapshot into a day's "ever seen" map. Pure: exported for
+ * tests. Existing rows keep their first-seen time and get the pool's richer
+ * fields; everything not in the snapshot is marked as opened.
+ */
+export function mergeLimitDownSnapshot(seen, poolItems, { includeBJ = true, now = Date.now() } = {}) {
+  const currentCodes = new Set()
+  for (const item of poolItems) {
+    const row = limitDownRowOf(item)
+    if (row === undefined) continue
+    if (!includeBJ && /^(4|8|920)/.test(row.code)) continue
+    currentCodes.add(row.code)
+    const previous = seen.get(row.code)
+    seen.set(row.code, previous !== undefined
+      ? { ...previous, ...row, firstSeen: previous.firstSeen }
+      : { ...row, firstSeen: now })
+  }
+  for (const row of seen.values()) row.sealed = currentCodes.has(row.code)
+  return seen
+}
+
+// ---------------------------------------------------------------------------
+// Limit-down persistence + backfill
+// ---------------------------------------------------------------------------
+
+/** Directory for the day's "ever seen" snapshot: DSH cache when available. */
+function limitDownDir() {
+  const home = typeof process.env.DSH_HOME === 'string' ? process.env.DSH_HOME : ''
+  return home !== '' ? join(home, 'cache', 'dsh-zt-ladder') : join(tmpdir(), 'dsh-zt-ladder')
+}
+
+function limitDownFilePath(date) {
+  return join(limitDownDir(), `limitdown-${date}.json`)
+}
+
+/** Restore a day's snapshot written before a DSH restart (best effort). */
+async function readLimitDownSeen(date) {
+  try {
+    const parsed = JSON.parse(await readFile(limitDownFilePath(date), 'utf8'))
+    if (parsed?.date !== date || !Array.isArray(parsed.rows)) return new Map()
+    const seen = new Map()
+    for (const row of parsed.rows) {
+      if (!row || !/^\d{6}$/.test(String(row.code ?? ''))) continue
+      seen.set(String(row.code), { ...row, sealed: false })
+      if (seen.size >= LIMIT_DOWN_MAX_ROWS) break
+    }
+    return seen
+  } catch {
+    return new Map()
+  }
+}
+
+/** Persist the day's snapshot, throttled so a 5s tracker does not hammer the disk. */
+function persistLimitDownSeen(date, seen) {
+  const now = Date.now()
+  const sealedCount = [...seen.values()].filter((row) => row.sealed).length
+  // Membership + sealed state is what a restart needs; a price refresh can wait.
+  const signature = `${seen.size}:${sealedCount}`
+  if (signature === limitDownPersistSig && now - limitDownPersistAt < 30000) return
+  limitDownPersistSig = signature
+  limitDownPersistAt = now
+  const rows = [...seen.values()].slice(0, LIMIT_DOWN_MAX_ROWS)
+  void (async () => {
+    try {
+      await mkdir(limitDownDir(), { recursive: true })
+      await writeFile(limitDownFilePath(date), JSON.stringify({ date, savedAt: now, rows }), 'utf8')
+      // Keep the last few days only.
+      const files = (await readdir(limitDownDir())).filter((name) => /^limitdown-\d{8}\.json$/.test(name)).sort()
+      for (const name of files.slice(0, Math.max(0, files.length - LIMIT_DOWN_KEEP_DAYS))) {
+        await unlink(join(limitDownDir(), name)).catch(() => {})
+      }
+    } catch {
+      // Persistence is best effort; the in-memory map still works.
+    }
+  })()
+}
+
+/**
+ * Best-effort recovery for stocks that touched the down limit before this Host
+ * process started: scan the market's lowest-change pages, and keep a stock only
+ * when today's low actually reached its limit-down price. The current-pct scan
+ * cannot see a stock that already rebounded far above the cut-off, so this is
+ * a heuristic, never the only source.
+ */
+async function backfillLimitDownSeen(settings, dates) {
+  const secids = new Set()
+  let added = 0
+  for (let page = 1; page <= LIMIT_DOWN_SCAN_PAGES; page += 1) {
+    const url = `https://push2.eastmoney.com/api/qt/clist/get?pn=${page}&pz=100&po=0&np=1&fltt=2&invt=2&fid=f3`
+      + '&fs=m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048'
+      + '&fields=f2,f3,f12,f13,f14,f16,f18,f100'
+    let rows = []
+    try {
+      const json = await getJson(url, HEADERS_EM, settings.httpTimeoutMs)
+      rows = Array.isArray(json?.data?.diff) ? json.data.diff : []
+    } catch {
+      break
+    }
+    if (rows.length === 0) break
+    for (const item of rows) {
+      const code = String(item?.f12 ?? '')
+      if (!/^\d{6}$/.test(code) || secids.has(code)) continue
+      if (!settings.includeBJ && /^(4|8|920)/.test(code)) continue
+      const name = String(item?.f14 ?? '')
+      // N/C prefixed listings have no (or a much wider) first-day limit, so a
+      // computed board limit would misclassify them.
+      if (/^[NC]/.test(name)) continue
+      const low = Number(item?.f16)
+      const prevClose = Number(item?.f18)
+      if (!Number.isFinite(low) || !Number.isFinite(prevClose) || prevClose <= 0 || low <= 0) continue
+      const limitDownPrice = Math.round(prevClose * (1 - limitRatioOf(code, name)) * 100) / 100
+      // Only a stock whose intraday low reached its limit-down price qualifies.
+      if (low > limitDownPrice + 0.001) continue
+      if (limitDownCache.seen.has(code)) continue
+      const market = Number(item?.f13) || 0
+      limitDownCache.seen.set(code, {
+        code,
+        name,
+        market,
+        secid: `${market}.${code}`,
+        price: Number.isFinite(Number(item?.f2)) ? round(Number(item.f2)) : undefined,
+        pct: Number.isFinite(Number(item?.f3)) ? round(Number(item.f3)) : undefined,
+        days: 0,
+        openCount: 0,
+        sealFund: undefined,
+        lastSeal: undefined,
+        amount: undefined,
+        turnover: undefined,
+        industry: typeof item?.f100 === 'string' ? item.f100 : '',
+        state: 'limitdown',
+        tab: 'limitdown',
+        sealed: false,
+        firstSeen: Date.now(),
+        backfilled: true,
+      })
+      secids.add(code)
+      added += 1
+    }
+    const lastPct = Number(rows[rows.length - 1]?.f3)
+    // Pages are sorted by change ascending: once the page tail is near flat,
+    // the remaining pages cannot have touched the down limit (except rare
+    // strong reversals, which the scan knowingly cannot recover).
+    if (!Number.isFinite(lastPct) || lastPct > -1) break
+  }
+  return added
+}
+
 /** Cached, single-flight limit-down load with a per-day "ever seen" memory. */
 async function limitDownOf(settings) {
   const now = Date.now()
@@ -814,7 +1316,8 @@ async function limitDownOf(settings) {
     limitDownCache.date = dates.dataDate
     limitDownCache.at = 0
     limitDownCache.data = undefined
-    limitDownCache.seen = new Map()
+    limitDownCache.seen = await readLimitDownSeen(dates.dataDate)
+    limitDownCache.backfilledDate = ''
   }
   if (limitDownCache.data !== undefined && now - limitDownCache.at < 2000) return limitDownCache.data
   if (limitDownInflight !== undefined) return limitDownInflight
@@ -835,30 +1338,30 @@ async function limitDownOf(settings) {
 
 async function loadLimitDown(settings, dates) {
   const pool = await fetchDtPool(settings, dates.dataDate)
-  const currentCodes = new Set()
-  for (const item of pool) {
-    const row = limitDownRowOf(item)
-    if (row === undefined || (!settings.includeBJ && /^(4|8|920)/.test(row.code))) continue
-    currentCodes.add(row.code)
-    const previous = limitDownCache.seen.get(row.code)
-    if (previous !== undefined) {
-      limitDownCache.seen.set(row.code, { ...previous, ...row, firstSeen: previous.firstSeen })
-    } else {
-      limitDownCache.seen.set(row.code, { ...row, firstSeen: Date.now() })
-    }
-  }
+  mergeLimitDownSnapshot(limitDownCache.seen, pool, { includeBJ: settings.includeBJ })
 
-  for (const row of limitDownCache.seen.values()) row.sealed = currentCodes.has(row.code)
+  // A fresh process (or a date rollover) can be missing the part of the day
+  // before it started; recover what the market snapshot can still prove.
+  if (dates.marketOpen === true && limitDownCache.backfilledDate !== dates.dataDate) {
+    if (limitDownBackfillInflight === undefined) {
+      limitDownBackfillInflight = backfillLimitDownSeen(settings, dates)
+        .catch(() => 0)
+        .finally(() => { limitDownBackfillInflight = undefined })
+    }
+    await limitDownBackfillInflight
+    limitDownCache.backfilledDate = dates.dataDate
+  }
 
   const opened = [...limitDownCache.seen.values()].filter((row) => !row.sealed)
   if (opened.length > 0) {
     try {
       const quotes = await fetchQuotes(settings, opened.map((row) => row.secid))
       for (const row of opened) {
-        const quote = quotes.get(row.code)
+        const quote = quotes.get(row.secid)
         if (quote !== undefined) {
           row.price = quote.price
           row.pct = quote.pct
+          if (row.industry === '' && typeof quote.industry === 'string') row.industry = quote.industry
         }
       }
     } catch {
@@ -866,12 +1369,14 @@ async function loadLimitDown(settings, dates) {
     }
   }
 
+  persistLimitDownSeen(dates.dataDate, limitDownCache.seen)
+
   const rows = [...limitDownCache.seen.values()]
     .sort((a, b) => Number(b.sealed) - Number(a.sealed)
       || b.days - a.days
       || a.openCount - b.openCount
       || (a.pct ?? 0) - (b.pct ?? 0))
-    .slice(0, 200)
+    .slice(0, LIMIT_DOWN_MAX_ROWS)
   const sealedCount = rows.filter((row) => row.sealed).length
   return {
     ok: true,
@@ -886,35 +1391,82 @@ async function loadLimitDown(settings, dates) {
 
 /**
  * One stock's intraday minute line.
- * Tencent's JSON feed is primary (fast, carries the previous close and the
- * average); Sina's minute kline and Eastmoney's trends2 are fallbacks. A source
- * that starts refusing requests (Tencent WAF 501, Eastmoney socket reset) is
- * skipped for a cool-down window so a broken source cannot stall every hover.
+ *
+ * Tencent's JSON feed is primary for stocks (fast, carries the previous close
+ * and the average); Sina's minute kline and Eastmoney's trends2 are fallbacks.
+ * Indices go the other way round: Tencent and Sina report market-wide amount
+ * over index volume for an index, which is not a price, so only Eastmoney
+ * carries a real average line for them. A source that starts refusing requests
+ * (Tencent WAF 501, Eastmoney socket reset) is skipped for a cool-down window
+ * so a broken source cannot stall every hover.
  */
 async function fetchTimeline(settings, secid, code) {
-  if (tencentBlockedUntil < Date.now()) {
+  const tencent = async () => {
+    if (tencentBlockedUntil >= Date.now()) return undefined
     try {
-      const data = await fetchTencentTimeline(settings, code)
-      if (data !== undefined) return data
+      return await fetchTencentTimeline(settings, secid, code)
     } catch {
       tencentBlockedUntil = Date.now() + 60 * 1000
+      return undefined
     }
   }
-  try {
-    const data = await fetchSinaTimeline(settings, code)
-    if (data !== undefined) return data
-  } catch {
-    // Fall through to Eastmoney.
-  }
-  if (emTimelineBlockedUntil < Date.now()) {
+  const sina = async () => {
     try {
-      const data = await fetchEmTimeline(settings, secid)
-      if (data !== undefined) return data
+      return await fetchSinaTimeline(settings, secid, code)
+    } catch {
+      // Fall through to the next source.
+      return undefined
+    }
+  }
+  const eastmoney = async () => {
+    if (emTimelineBlockedUntil >= Date.now()) return undefined
+    try {
+      return await fetchEmTimeline(settings, secid)
     } catch {
       emTimelineBlockedUntil = Date.now() + 5 * 60 * 1000
+      return undefined
+    }
+  }
+  const kind = securityKind(secid)
+  const order = kind === 'index' ? [eastmoney, tencent, sina] : [tencent, sina, eastmoney]
+  for (const source of order) {
+    const data = await source()
+    // Before the auction a source can answer with an empty session (Eastmoney
+    // returns `trends: []` for an index pre-open); that is not a usable line,
+    // so fall through to the next source instead of showing a blank chart.
+    if (data !== undefined && Array.isArray(data.points) && data.points.length > 0) {
+      return { ...data, points: clampAverage(data.points, kind) }
     }
   }
   return undefined
+}
+
+/**
+ * Replace averages that fall outside the day's price range with the price.
+ * Only used for indices: Tencent and Sina report market-wide amount over index
+ * volume, which is not a price, so their average lands far outside the day's
+ * minute closes and would flatten the chart's y-axis. A stock's VWAP is real
+ * data (and can legitimately sit outside the minute-close range after a spike),
+ * so stock lines are returned untouched.
+ */
+export function clampAverage(points, kind = 'stock') {
+  const list = Array.isArray(points) ? points : []
+  if (kind !== 'index') return list
+  let low = Infinity
+  let high = -Infinity
+  for (const point of list) {
+    const price = Number(point?.[1])
+    if (!Number.isFinite(price)) continue
+    if (price < low) low = price
+    if (price > high) high = price
+  }
+  if (!Number.isFinite(low) || !Number.isFinite(high)) return list
+  const min = low * 0.99
+  const max = high * 1.01
+  return list.map((point) => {
+    const avg = Number(point?.[2])
+    return Number.isFinite(avg) && avg >= min && avg <= max ? point : [point[0], point[1], point[1], point[3]]
+  })
 }
 
 /** Eastmoney trends2: close + average + volume per minute; volume normalised to lots. */
@@ -1012,8 +1564,8 @@ export function parseTencentMinute(rows, quote = []) {
 }
 
 /** Tencent minute query: price/volume/amount, average derived from the cumulative amount. */
-async function fetchTencentTimeline(settings, code) {
-  const symbol = marketSymbol(code)
+async function fetchTencentTimeline(settings, secid, code) {
+  const symbol = marketSymbol(secid)
   if (symbol === undefined) return undefined
   const url = `${TENCENT_MINUTE}?code=${symbol}`
   const json = await getJson(url, HEADERS_TX, Math.min(settings.httpTimeoutMs, 6000))
@@ -1031,8 +1583,8 @@ async function fetchTencentTimeline(settings, code) {
 }
 
 /** Sina minute kline: last 241 minutes; keep only the latest session. */
-async function fetchSinaTimeline(settings, code) {
-  const symbol = marketSymbol(code)
+async function fetchSinaTimeline(settings, secid, code) {
+  const symbol = marketSymbol(secid)
   if (symbol === undefined) return undefined
   const url = `${SINA_MINUTE}?symbol=${symbol}&scale=1&ma=no&datalen=241`
   const json = await getJson(url, HEADERS_SINA, Math.min(settings.httpTimeoutMs, 6000))
@@ -1065,12 +1617,33 @@ async function fetchSinaTimeline(settings, code) {
   return { code, preClose: undefined, points, source: 'sina' }
 }
 
-/** Eastmoney secid market prefix → quote symbol used by Tencent and Sina. */
-function marketSymbol(code) {
-  if (!/^\d{6}$/.test(code)) return undefined
+/** Eastmoney secid → quote symbol used by Tencent and Sina. */
+export function marketSymbol(secid) {
+  const match = /^([01])\.(\d{6})$/.exec(String(secid ?? ''))
+  if (match === null) return undefined
+  const [, market, code] = match
+  // Beijing exchange keeps its own prefix; its stocks and index are market 0.
   if (/^(4|8|920)/.test(code)) return `bj${code}`
-  if (code.startsWith('6')) return `sh${code}`
-  return `sz${code}`
+  return market === '1' ? `sh${code}` : `sz${code}`
+}
+
+/**
+ * Index / stock / exchange-listed fund, from the code range:
+ * - indices: Shanghai `1.000xxx`, Shenzhen `0.399xxx`, Beijing `0.899xxx`;
+ * - funds (ETF/LOF/REIT, all quote 3 decimals): Shanghai `1.5xxxxx`,
+ *   Shenzhen `0.15xxxx` / `0.16xxxx` / `0.18xxxx`;
+ * - everything else is a stock (Shenzhen main board `000xxx` included, which
+ *   is why the market prefix decides).
+ */
+export function securityKind(secid) {
+  const match = /^([01])\.(\d{6})$/.exec(String(secid ?? ''))
+  if (match === null) return undefined
+  const [, market, code] = match
+  if (market === '1' && code.startsWith('000')) return 'index'
+  if (market === '0' && (code.startsWith('399') || code.startsWith('899'))) return 'index'
+  if (market === '1' && code.startsWith('5')) return 'fund'
+  if (market === '0' && /^1[568]/.test(code)) return 'fund'
+  return 'stock'
 }
 
 /** Run one upstream timeline request, keeping at most four in flight. */
@@ -1250,7 +1823,9 @@ async function timelineOf(settings, body) {
     try {
       const data = await fetchTimeline(settings, secid, code)
       if (data === undefined) return { ok: false, error: 'no-data' }
-      const payload = { ok: true, ...data }
+      // `secid` lets the Client tell two securities that share a code apart
+      // (000001 is both 平安银行 and 上证指数) when it reuses a previous line.
+      const payload = { ok: true, secid, kind: securityKind(secid), ...data }
       timelineCache.set(secid, { at: Date.now(), data: payload })
       return payload
     } catch (error) {
