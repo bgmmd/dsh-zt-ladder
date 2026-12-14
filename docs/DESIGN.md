@@ -41,7 +41,8 @@ dsh-zt-ladder/
   docs/DETAIL.md        # 插件详情页（可选）
   docs/REQUIREMENTS.md · FEASIBILITY.md · DESIGN.md
   prototype/            # 原型（本阶段产出）
-  test/host.test.mjs    # 纯函数单测：分桶/排序/格式化
+  test/host.test.mjs    # Host 纯函数单测：分桶/排序/格式化/限价/原因合并
+test/client.test.mjs  # Client 纯函数单测：MACD(5,10,3) 与分时 SVG（stub window 后动态导入 client.js）
 ```
 
 `package.json` 关键字段：
@@ -70,6 +71,13 @@ dsh-zt-ladder/
   fetchedAt: 1795747642000,
   marketOpen: true,
   stats: { limitUp: 68, broken: 17, prevLimitUp: 65, maxBoard: 4 },
+  // 头部：breadth 只放要展示涨跌幅的两个指数；marketBreadth 是
+  // 上证指数 + 深证成指 + 北证50 的 f104/f105/f106 之和（全市场 沪+深+京）
+  breadth: [
+    { code: '000001', secid: '1.000001', name: '上证指数', price: 3609.42, pct: 0.24, up: 1969, down: 356, flat: 32 },
+    { code: '399001', secid: '0.399001', name: '深证成指', price: 10670.33, pct: 0.67, up: 2551, down: 342, flat: 48 }
+  ],
+  marketBreadth: { up: 5131, down: 458, flat: 67 },
   tabs: [
     { key: 'b1', label: '首板', candidates: 51, promoted: 51 },
     { key: 'b2', label: '二板', candidates: 51, promoted: 12 },
@@ -138,6 +146,8 @@ for (const tab of LADDER) {                 // b2..b7
 | `/dsh-zt-ladder/api/ladder` | POST | `{ tab?: 'b1'..'b7' }` | 上面的 ladder 结构（一次返回全部 tab，首屏只发一次） |
 | `/dsh-zt-ladder/api/timeline` | POST | `{ code: string, secid: string }` | timeline 结构 |
 | `/dsh-zt-ladder/api/meta` | POST | `{}` | `{ tradeDate, prevTradeDate, fetchedAt, sources: {em, xgb, ths} }` |
+| `/dsh-zt-ladder/api/search` | POST | `{ query: string }` | `{ ok, results: [{ code, name, secid, kind }] }`；`kind` 为 `stock` / `index` / `fund`（按 secid 代码段判定）；放行 A 股、北交所个股、全部 A 股指数与沪深场内基金（ETF/LOF/REIT），过滤场外基金与港股美股；最多 8 条 |
+| `/dsh-zt-ladder/api/watch` | POST | `{ secids: string[], withReason?: boolean }` | `{ ok, marketOpen, quotes: [{ code, secid, name, price, pct, kind, industry, reason?, reasonSource?, reasonDate?, plates? }] }`；按 `secid` 匹配（`000001` 既是平安银行也是上证指数）；`withReason` 只在自选 tab 使用（今日 + 此前 5 个交易日的涨停原因，各日带自己的日期，合并结果缓存数分钟、过期先返回旧值再后台刷新，冷启动最多等 1.5s 不阻塞行情）；置顶轮询不带它；`marketOpen` 只按上海时钟计算（`marketStatusOf`），不触发日历/涨停池请求，供置顶行情轮询在休市时降速 |
 | `/dsh-zt-ladder/api/sprint` | POST | `{}` | `{ ok, tradeDate, fetchedAt, gapPct, marketOpen, rows: [{ code, name, secid, price, pct, limitPrice, gapPct, boardLevel, boardLabel, prevLbc, reason, plates, industry, state: "sprint" }] }` |
 | `/dsh-zt-ladder/api/limitdown` | POST | `{}` | `{ ok, tradeDate, fetchedAt, marketStatus, marketOpen, stats: { sealed, opened, total }, rows: [{ code, name, secid, price, pct, days, openCount, sealFund, lastSeal, amount, turnover, industry, sealed, state: "limitdown" }] }` |
 | `/dsh-zt-ladder/api/daily` | POST | `{ secid: string, limit?: 30..250 }` | `{ ok, secid, name, source: 'eastmoney' \| 'tencent', limit, fetchedAt, rows: [{ date, open, close, high, low, volume(手), amount, amplitude, pct, turnover }] }` |
@@ -146,6 +156,7 @@ for (const tab of LADDER) {                 // b2..b7
 - 只接受同源 POST + `application/json`，body ≤ 128KB，拒绝跨站；
 - 每次请求带 `AbortSignal.timeout(8s)`，失败重试 1 次，仍失败返回 `{ ok:false, error:'upstream' }`；
 - 上游 Promise 复用：并发请求共享同一个 in-flight Promise，避免刷新风暴。
+- 东财按日期的涨停池/炸板池在服务端重建时会重复返回同一只股票（实测 59 行仅 36 只）；`assembleLadder` 入口按 secid 去重（`uniquePoolRows`，重复时保留最后封板时间较新的那行），首板、候选、计数与统计都基于去重后的池子。
 
 ## 6. 缓存与刷新
 
@@ -153,16 +164,22 @@ for (const tab of LADDER) {                 // b2..b7
 |---|---|---|
 | 今日涨停池 + 炸板池 + 灰票行情 | 5s | 用户点刷新且 TTL 已过 |
 | 冲刺涨停榜（涨幅榜 + 距离排序） | 2s | 冲刺 tab 每 3s 轮询 |
-| 跌停池（当前封死 + 当日 seen 累计） | 2s | 跌停池 tab 每 3s 轮询 |
+| 跌停池（当前封死 + 当日 seen 累计） | 2s | Host 交易时段每 5s 后台轮询（与面板无关）；跨交易日重置并切换持久化文件 |
 | 昨日涨停池 | 10min（当日不变） | 跨交易日 |
 | 分时 | 10s | 浮窗停留 15s 自动重取 |
 | 日K（前复权，120 日） | 60s | 切换日K时按需拉取 |
 | 交易日历 | 10min | 跨日 |
+| 自选原因（今日 + 此前 5 个交易日） | max(120s, reasonRefreshSec×4) | 跨交易日；过期先返回旧值再后台重建 |
+| 同花顺历史某日涨停池 | 进程内长期（平仓日不可变） | 进程重启 |
+| 置顶自选股行情（面板收起时的按钮） | 无 Host 缓存 | 交易时段每 3s 轮询，休市每 30s；面板展开时不轮询 |
 
 盘中 9:15–15:05 视为交易时段；收盘后 `marketOpen=false`，面板头部显示"已收盘 · 最终数据"。
 打开面板时自动拉一次；`config.autoRefreshSec` 控制盘中自动刷新（默认 3s，0 = 仅手动）。
 刷新是**分层**的：核心层（涨停池 + 炸板池 + 灰票行情）3s；原因/题材 60s 增量；分时 15s。
 面板关闭、页面隐藏、非交易时段自动暂停；连续失败 3 次自动降级为手动，避免放大故障。
+例外：置顶自选股的按钮行情在面板收起时仍需保持新鲜，因此单独轮询 `/api/watch`；它只读
+`marketOpen`（纯时钟计算）决定 3s / 30s 节奏，页面隐藏时不发请求，多个会话标题栏按引用计数共用
+一个定时器与一个 in-flight 请求。
 
 > 3s 的依据：实测 1s 轮询虽然可用（25/25 成功、p95 731ms、8 并发无 429），但一次完整刷新是
 > 4–5 个上游请求，1s 会放大到约 7 万请求/4 小时；而涨停状态本身是秒级变化、分时是分钟线、
@@ -171,31 +188,52 @@ for (const tab of LADDER) {                 // b2..b7
 ## 7. 视图规格
 
 ### 7.1 按钮
-`conversation.session.header.utilities`，`order: 10`；高度 28–30px；火焰图标 + 文案 + `最高N板`
+`conversation.session.header.utilities`，`order: 20`；高度 28–30px；火焰图标 + 文案 + `最高N板`
 徽标；展开态高亮；`aria-expanded` 同步。
+- 面板**收起**且自选里有置顶标的时，徽标位置改为展示该标的「名称（超长省略）/ 现价 / 涨跌幅」，
+  涨红跌绿；悬停提示带代码与完整数值，休市时追加「已收盘」。面板展开时仍显示 `最高N板`
+  （面板内已有自选行情）。行情段限宽 200px，视口 ≤1100px 时隐藏名称，只留现价与涨跌幅。
+- 置顶状态存在 localStorage（`dsh-zt-ladder:pinned`，存 secid；旧版本的 6 位代码在读取时升级为
+  secid），刷新页面后仍然生效；标的被移出或存储里的 secid 已不在自选中时自动取消置顶；任一时刻
+  只有一只置顶标的（指数也可以）。
 
 ### 7.2 面板
-- 定位：`position: fixed`，右对齐按钮下方（`top = header.bottom + 8`，`right = 16`），宽度
-  `min(1000px, 100vw - 36px)`，高度 `min(660px, 100vh - 80px)`；`createPortal(document.body)`。
-- 结构：头部（标题/日期/市场统计/关闭）→ tabs → 工具条（晋级/候选统计 + 图例 + 排序 + 刷新）
+- 定位：`position: fixed`，右对齐按钮下方（`top = header.bottom + 8`），宽度
+  `max(420, min(1000, 100vw - 32))`，高度 `min(660, 100vh - top - 16)`（最小 240）；`createPortal(document.body)`。
+- 结构：头部（标题/日期/市场统计/大盘指数与涨跌家数/关闭）→ tabs → 工具条（晋级/候选统计 + 图例 + 排序 + 刷新）
   → 表格（sticky 表头）→ 底部（数据源与时间说明）。
+- 头部右侧大盘区：上证指数、深证成指各显示短名 + 涨跌幅；其后是**全市场（沪深京）**的 `涨N` / `跌N`
+  （涨红跌绿），悬停（`title` 与 `aria-label`）提示点位与平盘家数。家数取东财三个指数行情的
+  `f104`/`f105`/`f106` 之和（上证指数 + 深证成指 + 北证50，各自代表对应交易所全市场），
+  不是指数成分股口径。数据随整梯刷新（默认 3s），取数失败时沿用同一交易日内的上一次读数。
+  头部允许换行（窄窗口时大盘区整体落到第二行），视口 ≤980px 先隐藏指数涨跌幅、保留全市场家数，≤700px 隐藏整块大盘区。
 - 表格列宽（1000px 基准）：名称 208 / 价格 78 / 涨跌幅 84 / 连板 62 / 原因 1fr / 首封 70 / 封单 86。
 - 未晋级行 `opacity: .46`；炸板标签橙、未晋级标签灰、晋级标签红；涨跌红涨绿跌。
 - 空梯队显示"该梯队今日无候选股票"，不报错。
 
 ### 7.3 悬停分时 / 日K 浮窗
-- 分时卡片 300px 宽、日K 卡片 600×460（随视图切换并重新夹取位置）：头部（名称/代码/状态/现价/涨跌幅）→「分时 / 日K」切换（日K 右侧带缩放提示/复位）→ 图表 → 图例 → 底部（封板信息或昨日板数）。分时仍为内联 SVG；日K 为内联打包的 KLineChart canvas（约 240KB）。
-- 自选 tab：`/api/search` 代理东财 suggest（代码/名称/拼音 → code/name/secid），`/api/watch` 批量拉 ulist 报价；自选数组存 localStorage，3 秒刷新现价/涨跌幅；悬停任意自选行复用分时浮窗，头部标注「自选 · 今日涨跌幅」。
+- 分时卡片 300px 宽（分时视图高约 336px，含 MACD 副图）、日K 卡片 600×460（随视图切换并重新夹取位置）：头部（名称/代码/状态/现价/涨跌幅）→「分时 / 日K」切换（日K 右侧带缩放提示/复位）→ 主读数条 →（分时）图表与 MACD 副图 → MACD 读数条 → 图例 → 底部（封板信息或昨日板数）。分时仍为内联 SVG；日K 为内联打包的 KLineChart canvas（约 240KB）。
+- 自选 tab：`/api/search` 代理东财 suggest（代码/名称/拼音 → `code/name/secid/kind`），`/api/watch` 批量拉 ulist 报价；自选数组存 localStorage，3 秒刷新现价/涨跌幅；悬停任意自选行复用分时浮窗，头部标注「自选 · 今日涨跌幅」。
+- 自选行两行布局：第一行名称 / 代码 / 市场 / 指数·置顶标签；第二行题材标签（最多 2 个，取原因里的关联题材或 `reason_type` 拆分，缺失时行业兜底）+ 近期涨停原因（单行省略，非当日原因前置 `MM-DD` 小徽标）。没有题材也没有原因的行不显示第二行。股票行固定两行高度（`is-stock`，避免首帧无行情时行高跳动），指数行保持单行；窄视口（≤720px）收窄价格列并隐藏代码与市场徽标。
+- 自选原因链路：`/api/watch` 带 `withReason: true` 时，Host 合并「今日原因」（选股宝 → 同花顺，与整梯同源）与「历史原因」（同花顺按日期查询的涨停池，回看此前 5 个交易日），最近一次涨停覆盖更早的；**今日、前一日、更早几日分别带各自日期**，前一日涨停的股票不会被标记成今日。合并结果按交易日缓存，TTL 取 `max(120s, reasonRefreshSec×4)`，同源请求单飞；缓存过期时先返回旧值、后台刷新（stale-while-revalidate），冷启动最多等 1.5s 再让下一次轮询补上，避免拖慢行情返回。置顶轮询不带该参数；自选里全是指数时也不触发。
+- 自选唯一键是 `secid`（`市场.代码`），不是 6 位代码：`000001` 同时是平安银行（`0.000001`）和上证指数（`1.000001`）。批量报价按 `f13.f12` 建 Map，分时/日K 的市场前缀取 `secid` 第 1 位（`1`→沪、`0`→深/北），不再按代码首位猜。旧数据的自选（只有 code / 旧 secid）在读取时迁移，置顶键从 6 位代码升级为 secid。
+- 指数 / 场内基金：`kind` 由 secid 的代码段判定（沪 `1.000xxx`、深 `0.399xxx`、北 `0.899xxx` 为指数；沪 `1.5xxxxx`、深 `0.15/16/18xxxx` 为场内基金；其余为个股），不信东财 suggest 的 `Classify`——它对沪/深指数返回 `Index`、北证指数返回 `34`、北交所个股返回 `NEEQ`，用代码段更稳；行情 `kind` 只作兜底修正。搜索接受 A 股 + 全部 A 股指数 + 北交所个股 + 场内基金，过滤场外基金（`OTCFUND` / `150.xxx`）与港股美股。指数行带「指数」标签、基金行带「基金」标签（标题按钮只显示名称/价格/涨跌幅，不带标签）；同一只都可置顶。基金价格按 3 位小数显示（ETF 报价 4.071），个股/指数仍 2 位；`/api/watch` 的报价精度相应保留 3 位，自选行、置顶按钮、分时/日K 读数与坐标轴统一用 `priceTextOf(value, kind)`。基金/指数不参与涨停原因链路。
+- 兜底：直接输入 6 位代码时若同时匹配股票和指数（如 `000001`），不自作主张添加，而是保留候选并提示「同时匹配股票和指数，请从上方列表选择」；显式写法 `1.000001` / `sh000001` 直接添加。
+- 指数分时：源顺序为东财 trends2 → 腾讯 → 新浪。指数的均价没有标准语义——腾讯/新浪的成交额是市场总量，除以指数成交量换算不出价格，故优先东财；`clampAverage(points, kind)` 只对指数生效，把落在当日分钟收盘区间（±1%）之外的均价回退为现价，避免 y 轴被拉平；个股均价是真实 VWAP，可能合法地落在分钟收盘区间之外，不做任何改写。任一源返回空分时（盘前 `trends: []`）都视为无数据、继续降级，不画空图。
+- 自选置顶：每行一个置顶按钮（表头「置顶」列，`aria-pressed` 表达状态、`aria-label` 固定为「置顶 + 名称」，`title` 说明效果），点击即选中并置顶——该行排到列表最前、整行高亮并带「置顶」标签，再点一次取消；同一时刻只有一只置顶标的，secid 存 localStorage（`dsh-zt-ladder:pinned`）。置顶状态放在模块级 store（`pinState` + `useSyncExternalStore`），标题栏按钮与面板共用：面板收起时按钮展示该标的现价/涨跌幅并独立轮询（见 6 / 7.1）；面板打开时自选 tab 的 3 秒报价顺带刷新 store，关闭面板的瞬间即有最新值；标的被移出自选时自动取消置顶；重排后用 `requestAnimationFrame` 恢复按钮焦点（DOM 节点移动会丢焦点）。
+- 自选行的悬停浮窗不得挡住操作列：面板右对齐，浮窗右侧放不下时固定落在行内右侧，因此对 `state: 'watch'` 的行再左移 76px（置顶 + 删除两列及间距），整列按钮始终可点；鼠标移到置顶/删除按钮上时直接关闭浮窗并取消悬停定时器。
 - 冲刺涨停 tab：`/api/sprint` 每 3 秒拉取涨幅榜；Host 过滤「现价 < 涨停价且距涨停 ≤4%」并排除今日已涨停；板级取昨日连板 +1（无记录为首板）；原因/题材来自当日/昨日原因表，行业兜底；表格显示名称/代码、板级标签、价格、涨跌幅、距涨停、原因题材；悬停复用分时浮窗，头部标注「冲刺涨停 · 距涨停 x%」。
-- 跌停池 tab：`/api/limitdown` 每 3 秒拉取东财 `getTopicDTPool`（`sort=fund:asc`），Host 内存维护当日 `seen` 集合：当前池中的标 `sealed:true`，离开池的标 `sealed:false`（开板）并用 `/api/watch` 同类报价补最新价/涨跌幅；返回按封死、连跌天数、开板次数排序；跨交易日自动清空 seen。表格显示名称/代码、封死/开板、现价、涨跌幅、连续跌停、开板次数、封单/最后封板、行业；悬停复用分时浮窗，头部标注封死/开板与连跌。口径限制：插件启动前已开板回升的股票无法追溯。
+- 跌停池 tab：`/api/limitdown` 读取 Host 维护的当日 `seen` 集合：当前在 `getTopicDTPool`（`sort=fund:asc`）里的标 `sealed:true`，离开池的标 `sealed:false`（开板）并用 `/api/watch` 同类报价补最新价/涨跌幅；返回按封死、连跌天数、开板次数排序；跨交易日自动清空 seen。表格显示名称/代码、封死/开板、现价、涨跌幅、连续跌停、开板次数、封单/最后封板、行业；悬停复用分时浮窗，头部标注封死/开板与连跌。
+- 跌停池的「累积」不再只靠面板轮询：Host `apply()` 里注册一个 `ctx.effect` 定时器，交易时段每 5s 调一次 `limitDownOf()`（页面/当前 tab 无关），跨日重置；`seen` 以 `limitdown-YYYYMMDD.json` 持久化到 `DSH_HOME/cache/dsh-zt-ladder/`（无 DSH_HOME 时用临时目录），写盘按「集合大小 + 封死数量」签名节流（变化才写，最长 30s 一次价格刷新），保留最近 3 个交易日，重启后先恢复再合并新快照。重启/首启的缺口由 `backfillLimitDownSeen()` 补齐：按涨跌幅升序翻最多 10 页（每页 100 只），用 `昨收 × (1 - 板块限价比例)` 算出跌停价，仅当当日最低价 ≤ 跌停价才收进集合；页面尾部跌幅 > -1% 时提前停止。已大幅反弹的个股不在扫描窗口内，仍无法回溯。
 - 题材统计（首板/二板/三板）：tab 下方按 `plates` 汇总今日涨停家数，行业兜底；点击题材筛选表格，输入框搜索题材/原因；只统计已涨停（首板 sealed / 二板以上 promoted），未晋级仅作为候选展示。
-- 分时：241 分钟固定 X 轴；价格线 + 均价线 + 昨收虚线 + **每分钟成交量柱**；鼠标移入图内显示十字线，顶部读数条展示该分钟的时间 / 价格 / 均价 / 分钟成交量（单位：手）；y 轴按当日振幅自适应，
-  上下 12% 留白；盘中只画到当前分钟。
-- 数据：`timeline` 接口，按 code 缓存 10s；浮窗可见时 15s 轮询；`mouseleave` 即销毁并清定时器。
+- 分时：241 分钟固定 X 轴；SVG 纵向分三段——价格区（价格线 + 均价线 + 昨收虚线，高 82）+ 成交量区（每分钟柱，高 16）+ **MACD(5,10,3) 副图**（高 40，DIF 橙线 `--dsh-zt-warn`、DEA 蓝线 `#4d6bfe`、红绿柱、零轴虚线，左上角标注参数）。鼠标移入图内显示贯穿三段的十字线，顶部读数条展示该分钟的时间 / 价格 / **涨跌幅（相对昨收，`changePctOf`）** / 均价 / 分钟成交量（单位：手；5 项在 300px 卡片内自动换行），其下 MACD 读数条展示 DIF / DEA / 柱值（柱值涨红跌绿）；y 轴按当日振幅自适应，
+  上下 12% 留白；盘中只画到当前分钟。MACD 在前端由分钟收盘价计算：EMA 递归 `ema = ema + (v - ema) × 2/(n+1)`，DIF = EMA5 − EMA10，DEA = EMA3(DIF)，柱 = 2×(DIF − DEA)，参数固定 5/10/3（`emaOf`/`macdOf` 为纯函数，由 `test/client.test.mjs` 校验）。
+- 数据：`timeline` 接口，按 secid 缓存 10s；浮窗可见时 15s 轮询；`mouseleave` 即销毁并清定时器。
 - 日K：浮窗顶部切到「日K」时按需请求 `/api/daily`（前复权、默认 120 日），Host 缓存 60s；东财历史接口失败自动切腾讯前复权日线兜底（腾讯源无换手，显示 —）。前端使用 KLineChart 10.1.1（Apache-2.0，随 `client.js` 内联，暴露 `globalThis.klinecharts`）渲染：红涨绿跌蜡烛图、MA5/10/20、VOL、坐标轴、十字光标与 tooltip；鼠标移动时通过 `onCrosshairChange` 同步浮窗顶部读数（日期 / 开高低收 / 涨跌幅 / 成交量 / 换手）。
 - 日K 缩放：拖动左键在 canvas 上框选，`convertFromPixel` 把像素映射回日线索引，再用 `setBarSpace` + `scrollToDataIndex` 精确显示选中区间；`Ctrl+滚轮` 调用 `zoomAtCoordinate` 以指针为中心缩放；双击图表或点 ↺ 通过重挂载 `DailyChart`（`key` 递增）恢复全部 120 日。提示条显示「近 N / 共 120 日」；缩放/框选期间禁用库的平移与缩放，避免手势冲突。
-- 源链路：腾讯 `ifzq.gtimg.cn` 分钟线 → 新浪分钟线 → 东财 trends2；Host 端同代码请求合并、
+- 源链路（个股）：腾讯 `ifzq.gtimg.cn` 分钟线 → 新浪分钟线 → 东财 trends2；Host 端同 secid 请求合并、
   最多 4 个并发，单源失败熔断 60s。客户端失败后自动重试一次，仍失败则保留旧曲线并标注"数据稍旧"。
+  指数走 7.3 的「指数分时」顺序。
 - 科创/北交所成交量单位为股、主板为手，Host 依成交额比例自适应，保证均价正确。
 - 交互细节：160ms 悬停意图延迟；不遮挡悬停行；超出视口自动翻转到左侧/上侧并夹取；日K 卡片宽度变化后按新宽度重新计算位置；拖动框选/滚轮缩放期间不关闭浮窗。
 
@@ -250,7 +288,7 @@ for (const tab of LADDER) {                 // b2..b7
 | 置灰 / 炸板 / 晋级 | Host `state` 字段 + Client 样式 |
 | 涨跌幅 / 涨停时间排序 | Client 纯前端排序（数据已全量在手） |
 | 刷新 | POST `ladder`（TTL 内走缓存） |
-| 悬停分时 | POST `timeline` + 内联 SVG 绘制 |
+| 悬停分时 | POST `timeline` + 内联 SVG 绘制（价格/均价/量/MACD 副图） |
 | 明暗主题 | `data-theme` + `--dsw-alias-*` token |
 | 原型里的假会话背景 | 真实 DSH 会话界面，无需实现 |
 
