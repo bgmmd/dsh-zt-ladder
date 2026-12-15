@@ -295,11 +295,11 @@ test('limit price rounds to a cent and board labels cover the ladder', () => {
 test('limitDownRowOf maps the Eastmoney DT pool row', () => {
   const row = __internal.limitDownRowOf({
     c: '002242', m: 0, n: '九阳股份', p: 36990, zdp: -10.0, days: 2, oc: 3,
-    fund: 6229116, lbt: 140642, amount: 1.2e9, hs: 12.14, hybk: '小家电',
+    fund: 6229116, lbt: 140642, amount: 1.2e9, hs: 12.14, hybk: '小家电', ltsz: 2761792392.4,
   })
   assert.deepEqual(row, {
     code: '002242', name: '九阳股份', market: 0, secid: '0.002242',
-    price: 36.99, pct: -10, days: 2, openCount: 3, sealFund: 6229116,
+    price: 36.99, pct: -10, cap: 2761792392.4, days: 2, openCount: 3, sealFund: 6229116,
     lastSeal: '14:06:42', amount: 1.2e9, turnover: 12.14, industry: '小家电',
     state: 'limitdown', tab: 'limitdown', sealed: true,
   })

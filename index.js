@@ -996,6 +996,8 @@ async function watchOf(settings, body) {
         price: hit?.price,
         pct: hit?.pct,
         kind,
+        // Indices report a market-wide aggregate in f21, not a float cap.
+        cap: kind === 'index' ? undefined : hit?.cap,
         industry: hit?.industry,
         reason: reason?.text,
         reasonSource: reason?.source,
@@ -1043,7 +1045,7 @@ export function sprintBoardLabel(level) {
 async function fetchTopGainers(settings) {
   const url = 'https://push2.eastmoney.com/api/qt/clist/get?pn=1&pz=200&po=1&np=1&fltt=2&invt=2&fid=f3'
     + '&fs=m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048'
-    + '&fields=f2,f3,f12,f13,f14,f18,f100'
+    + '&fields=f2,f3,f12,f13,f14,f18,f20,f21,f100'
   const json = await getJson(url, HEADERS_EM, settings.httpTimeoutMs)
   return Array.isArray(json?.data?.diff) ? json.data.diff : []
 }
@@ -1115,6 +1117,7 @@ async function loadSprint(settings) {
       pct: round((price / prevClose - 1) * 100),
       limitPrice,
       gapPct: round(gapPct),
+      cap: Number(item?.f21) > 0 ? round(Number(item.f21)) : undefined,
       boardLevel: level,
       boardLabel: sprintBoardLabel(level),
       prevLbc: prevLbc > 0 ? prevLbc : undefined,
@@ -1155,6 +1158,7 @@ export function limitDownRowOf(item) {
     secid: `${Number(item?.m) || 0}.${code}`,
     price: Number.isFinite(price) ? round(price / 1000) : undefined,
     pct: Number.isFinite(pct) ? round(pct) : undefined,
+    cap: floatCapOf(item),
     days: Number(item?.days) > 0 ? Number(item.days) : 0,
     openCount: Number(item?.oc) > 0 ? Number(item.oc) : 0,
     sealFund: Number(item?.fund) > 0 ? Number(item.fund) : undefined,
@@ -1265,7 +1269,7 @@ async function backfillLimitDownSeen(settings, dates) {
   for (let page = 1; page <= LIMIT_DOWN_SCAN_PAGES; page += 1) {
     const url = `https://push2.eastmoney.com/api/qt/clist/get?pn=${page}&pz=100&po=0&np=1&fltt=2&invt=2&fid=f3`
       + '&fs=m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048'
-      + '&fields=f2,f3,f12,f13,f14,f16,f18,f100'
+      + '&fields=f2,f3,f12,f13,f14,f16,f18,f20,f21,f100'
     let rows = []
     try {
       const json = await getJson(url, HEADERS_EM, settings.httpTimeoutMs)
@@ -1297,6 +1301,7 @@ async function backfillLimitDownSeen(settings, dates) {
         secid: `${market}.${code}`,
         price: Number.isFinite(Number(item?.f2)) ? round(Number(item.f2)) : undefined,
         pct: Number.isFinite(Number(item?.f3)) ? round(Number(item.f3)) : undefined,
+        cap: Number(item?.f21) > 0 ? round(Number(item.f21)) : undefined,
         days: 0,
         openCount: 0,
         sealFund: undefined,
