@@ -245,6 +245,9 @@ async function loadLadder(settings) {
         if (quote !== undefined) {
           row.price = quote.price
           row.pct = quote.pct
+          // Candidates started with yesterday's float cap; today's live cap
+          // replaces it whenever the quote source returned one.
+          if (quote.cap !== undefined) row.cap = quote.cap
         }
       }
     } catch {
@@ -368,6 +371,12 @@ export function assembleLadder({ todayPool, prevPool, zbPool, reasonMap = new Ma
   }
 }
 
+/** Float market cap in yuan from an Eastmoney pool row (`ltsz`); missing → undefined. */
+function floatCapOf(item) {
+  const value = Number(item?.ltsz)
+  return Number.isFinite(value) && value > 0 ? round(value) : undefined
+}
+
 /** Today's pool row (sealed or promoted). */
 function todayRow(item, { tab, state, prevLbc, reasonMap, settings }) {
   const reason = reasonOf(item, reasonMap, settings)
@@ -386,6 +395,7 @@ function todayRow(item, { tab, state, prevLbc, reasonMap, settings }) {
     fbtValue: item.fbt,
     auction: isAuctionSeal(item.fbt),
     fund: item.fund,
+    cap: floatCapOf(item),
     amount: item.amount,
     turnover: round(item.hs),
     industry: item.hybk,
@@ -413,6 +423,8 @@ function candidateRow(item, { tab, state, broken, reasonMap, settings }) {
     fbt: undefined,
     fbtValue: undefined,
     fund: undefined,
+    // Yesterday's float cap; the grey-quote pass refreshes it with today's value.
+    cap: floatCapOf(item),
     amount: item.amount,
     turnover: round(item.hs),
     industry: item.hybk,
@@ -807,6 +819,8 @@ export function quotesBySecid(rows) {
       name: typeof row.f14 === 'string' ? row.f14 : undefined,
     }
     if (typeof row.f100 === 'string' && row.f100 !== '') quote.industry = row.f100
+    // f21 is the live float market cap in yuan (f20 is total market cap).
+    if (typeof row.f21 === 'number' && Number.isFinite(row.f21) && row.f21 > 0) quote.cap = round(row.f21)
     map.set(`${market}.${code}`, quote)
   }
   return map
@@ -818,7 +832,7 @@ async function fetchQuotes(settings, secids) {
   const unique = [...new Set(secids)]
   for (let i = 0; i < unique.length; i += 60) {
     const chunk = unique.slice(i, i + 60)
-    const url = `https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&secids=${chunk.join(',')}&fields=f2,f3,f12,f13,f14,f100&ut=fa5fd1943c7b386f172d6893dbfba10b`
+    const url = `https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&secids=${chunk.join(',')}&fields=f2,f3,f12,f13,f14,f20,f21,f100&ut=fa5fd1943c7b386f172d6893dbfba10b`
     const json = await getJson(url, HEADERS_EM, settings.httpTimeoutMs)
     for (const [secid, quote] of quotesBySecid(json?.data?.diff)) map.set(secid, quote)
   }

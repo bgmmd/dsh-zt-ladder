@@ -109,6 +109,7 @@ window.__ModuleLoader__.load({
       'col.price': '价格',
       'col.pct': '涨跌幅',
       'col.board': '连板',
+      'col.cap': '流通市值',
       'col.reason': '涨停原因 / 题材',
       'col.fbt': '首封',
       'col.fund': '封单',
@@ -268,6 +269,7 @@ window.__ModuleLoader__.load({
       'col.price': 'Price',
       'col.pct': 'Change',
       'col.board': 'Board',
+      'col.cap': 'Float cap',
       'col.reason': 'Reason / theme',
       'col.fbt': 'First seal',
       'col.fund': 'Queue',
@@ -620,6 +622,14 @@ window.__ModuleLoader__.load({
       const base = Number(preClose)
       if (!Number.isFinite(value) || !Number.isFinite(base) || base <= 0) return undefined
       return (value / base - 1) * 100
+    }
+
+    /** Float market cap in yuan → `27.62亿` / `5320万`; missing → em dash. */
+    function capText(value) {
+      if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return '—'
+      if (value >= 1e8) return `${(value / 1e8).toFixed(2)}亿`
+      if (value >= 1e4) return `${(value / 1e4).toFixed(0)}万`
+      return String(Math.round(value))
     }
     const pctText = (value) => {
       if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
@@ -1219,6 +1229,7 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'r' }, tx(t, 'col.price')),
                 h('span', { className: 'r' }, tx(t, 'col.pct')),
                 h('span', null, tx(t, 'col.board')),
+                h('span', { className: 'r' }, tx(t, 'col.cap')),
                 h('span', null, tx(t, 'col.reason')),
                 h('span', null, tx(t, 'col.fbt')),
                 h('span', { className: 'r' }, tx(t, 'col.fund'))),
@@ -1813,6 +1824,7 @@ window.__ModuleLoader__.load({
           <div class="dsh-zt-price num">${row.price === undefined ? '—' : row.price.toFixed(2)}</div>
           <div class="dsh-zt-pct num is-${pctClass(row.pct)}">${pctText(row.pct)}</div>
           ${board}
+          <div class="dsh-zt-cap num">${esc(capText(row.cap))}</div>
           <div class="dsh-zt-reason" title="${esc(reasonText)}">${tags}<span class="dsh-zt-reason__text">${esc(reasonText)}</span></div>
           <div class="dsh-zt-time num">${row.fbt ?? '—'}</div>
           <div class="dsh-zt-fund num">${money(row.fund)}</div>
@@ -3126,8 +3138,8 @@ window.__ModuleLoader__.load({
 @keyframes dsh-zt-spin { to { transform: rotate(360deg); } }
 
 .dsh-zt-body { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; }
-.dsh-zt-rows { min-width: 860px; }
-.dsh-zt-grid { display: grid; grid-template-columns: 208px 78px 84px 62px minmax(240px, 1fr) 70px 86px; align-items: center; min-width: 860px; }
+.dsh-zt-rows { min-width: 900px; }
+.dsh-zt-grid { display: grid; grid-template-columns: 208px 78px 84px 62px 78px minmax(200px, 1fr) 70px 86px; align-items: center; min-width: 900px; }
 .dsh-zt-thead {
   position: sticky; top: 0; z-index: 2; height: 32px; padding: 0 14px;
   background: var(--dsw-alias-bg-layer-1, #fff); border-bottom: 1px solid var(--dsw-alias-border-l1, #e4e6eb);
@@ -3163,6 +3175,7 @@ window.__ModuleLoader__.load({
 .dsh-zt-board { font-size: 11.5px; color: var(--dsw-alias-label-secondary, #6b7280); padding-right: 8px; }
 .dsh-zt-board b { color: var(--dsw-alias-state-error-primary, #e5484d); font-weight: 650; }
 .dsh-zt-board.is-muted { font-size: 11px; }
+.dsh-zt-cap { text-align: right; font-size: 11px; color: var(--dsw-alias-label-secondary, #6b7280); padding-right: 8px; }
 .dsh-zt-reason { display: flex; align-items: center; gap: 5px; min-width: 0; padding-right: 10px; }
 .dsh-zt-tag {
   flex: none; font-size: 9.5px; line-height: 1; padding: 3px 5px; border-radius: 4px; white-space: nowrap;
@@ -3294,7 +3307,7 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'locale'],
       // Pure helpers exposed for the Host-side client tests (loaded without a page).
-      __test: { emaOf, macdOf, macdText, chartSvg, kindFromSecid, secidForCode, priceTextOf, changePctOf },
+      __test: { emaOf, macdOf, macdText, chartSvg, kindFromSecid, secidForCode, priceTextOf, changePctOf, capText, rowsHtml },
       apply(ctx) {
         ctx.effect(() => {
           const style = document.createElement('style')

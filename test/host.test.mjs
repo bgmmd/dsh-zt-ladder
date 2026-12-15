@@ -124,6 +124,26 @@ test('assembleLadder dedupes a pool that repeats stocks (Eastmoney quirk)', () =
   assert.equal(tabs.find((tab) => tab.key === 'b2').candidates, 3)
 })
 
+test('ladder rows carry float market cap from the pools', () => {
+  const { rows } = assembleLadder({
+    todayPool: [
+      { c: '600101', m: 1, n: '今日首板', p: 11000, zdp: 10, lbc: 1, fbt: 93000, fund: 1e8, hybk: '软件', ltsz: 2761792392.4 },
+      { c: '600102', m: 1, n: '今日二板', p: 12000, zdp: 10, lbc: 2, fbt: 92500, fund: 2e8, hybk: '软件', ltsz: 5.5e8 },
+    ],
+    prevPool: [
+      { c: '600102', m: 1, n: '今日二板', lbc: 1, fbt: 93001, hybk: '软件', ltsz: 5.1e8 },
+      { c: '600103', m: 1, n: '掉队候选', lbc: 1, fbt: 93002, hybk: '软件', ltsz: 86600000 },
+    ],
+    zbPool: [], settings,
+  })
+  assert.equal(rows.find((row) => row.code === '600101' && row.tab === 'b1').cap, 2761792392.4, 'first board cap from today pool')
+  assert.equal(rows.find((row) => row.code === '600102' && row.tab === 'b2').cap, 5.5e8, 'promoted row cap from today pool')
+  assert.equal(rows.find((row) => row.code === '600103' && row.tab === 'b2').cap, 86600000, 'candidate cap from yesterday pool')
+  // Missing ltsz stays undefined (Client renders an em dash).
+  const { rows: bare } = assembleLadder({ todayPool: [{ c: '600104', m: 1, n: '无市值', p: 10000, zdp: 10, lbc: 1 }], prevPool: [], zbPool: [], settings })
+  assert.equal(bare[0].cap, undefined)
+})
+
 test('sortTabRows puts promoted rows first, ordered by seal time', () => {
   const sorted = sortTabRows([
     { code: 'x', state: 'failed', pct: 7 },
@@ -452,15 +472,17 @@ test('mergeRecentReasons truncates text and drops empty reasons', () => {
   assert.equal(map.has('600002'), false)
 })
 
-test('quotesBySecid carries the Eastmoney industry and fund price precision', () => {
+test('quotesBySecid carries the Eastmoney industry, fund precision and float cap', () => {
   const map = quotesBySecid([
-    { f2: 12.2, f3: 0.08, f12: '000001', f13: 0, f14: '平安银行', f100: '银行Ⅱ' },
+    { f2: 12.2, f3: 0.08, f12: '000001', f13: 0, f14: '平安银行', f100: '银行Ⅱ', f21: 2.3e11 },
     { f2: 3609.42, f3: 0.24, f12: '000001', f13: 1, f14: '上证指数' },
     // ETFs quote three decimals; the old 2-decimal rounding would lose 4.071 → 4.07.
     { f2: 4.071, f3: -0.42, f12: '510300', f13: 1, f14: '沪深300ETF华泰柏瑞' },
   ])
   assert.equal(map.get('0.000001').industry, '银行Ⅱ')
+  assert.equal(map.get('0.000001').cap, 2.3e11, 'f21 → float market cap in yuan')
   assert.equal('industry' in map.get('1.000001'), false, 'an index quote carries no industry')
+  assert.equal('cap' in map.get('1.000001'), false, 'no f21 → no cap')
   assert.equal(map.get('1.510300').price, 4.071)
 })
 

@@ -30,7 +30,7 @@ const ReactStub = {
   forwardRef: (fn) => fn,
 }
 const plugin = definition.factory((name) => (name === 'react' ? ReactStub : { createPortal: () => null }))
-const { emaOf, macdOf, macdText, chartSvg, kindFromSecid, secidForCode, priceTextOf, changePctOf } = plugin.__test
+const { emaOf, macdOf, macdText, chartSvg, kindFromSecid, secidForCode, priceTextOf, changePctOf, capText, rowsHtml } = plugin.__test
 
 const points = (closes) => closes.map((close, index) => {
   const minute = index + 570
@@ -150,4 +150,29 @@ test('changePctOf computes the hovered minute change against the previous close'
   assert.equal(changePctOf(10, undefined), undefined)
   assert.equal(changePctOf(10, 0), undefined, 'a zero base cannot produce a percentage')
   assert.equal(changePctOf(Number.NaN, 10), undefined)
+})
+
+test('capText formats float market cap in 亿 / 万', () => {
+  assert.equal(capText(2761792392.4), '27.62亿')
+  assert.equal(capText(5.5e8), '5.50亿')
+  assert.equal(capText(86600000), '8660万')
+  assert.equal(capText(5000), '5000')
+  assert.equal(capText(undefined), '—')
+  assert.equal(capText(0), '—')
+  assert.equal(capText(Number.NaN), '—')
+})
+
+test('rowsHtml renders the float-cap column between board and reason', () => {
+  const row = {
+    code: '600001', name: '样例股份', price: 11.11, pct: 10, state: 'promoted', lbc: 2,
+    prevLbc: 1, reason: '测试原因', plates: ['题材A'], fbt: '09:25:00', fund: 1e8, cap: 2761792392.4,
+  }
+  const html = rowsHtml([row], (key) => key, 'b2')
+  const marker = 'dsh-zt-cap num">27.62亿<'
+  assert.ok(html.includes(marker), 'cap column rendered')
+  assert.ok(html.includes('dsh-zt-row is-promoted') || html.includes('dsh-zt-row'), 'row markup')
+  assert.ok(html.indexOf('dsh-zt-board') < html.indexOf(marker) && html.indexOf(marker) < html.indexOf('dsh-zt-reason'), 'column order board → cap → reason')
+  // A missing cap still renders the column as an em dash.
+  const missing = rowsHtml([{ ...row, cap: undefined }], (key) => key, 'b2')
+  assert.ok(missing.includes('dsh-zt-cap num">—<'))
 })
