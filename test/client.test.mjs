@@ -152,6 +152,19 @@ test('changePctOf computes the hovered minute change against the previous close'
   assert.equal(changePctOf(Number.NaN, 10), undefined)
 })
 
+test('rowsHtml greys out a broken first-board row with the broken chip', () => {
+  const row = {
+    code: '600201', name: '炸板首板', price: 5.5, pct: 4.5, state: 'broken', lbc: 0, prevLbc: 0,
+    reason: '软件', plates: [], fbt: '09:35:00', fund: undefined, cap: 1.5e9,
+  }
+  const html = rowsHtml([row], (key) => key, 'b1')
+  assert.ok(html.includes('is-grey'), 'row is greyed')
+  assert.ok(html.includes('is-broken'), 'broken chip rendered')
+  assert.ok(html.includes('dsh-zt-cap num">15.00亿<'), 'cap column kept')
+  assert.ok(html.includes('09:35:00'), 'first-seal time kept')
+  assert.ok(html.includes('<span class="dsh-zt-board">—</span>'), 'no board label on a broken row')
+})
+
 test('capText formats float market cap in 亿 / 万', () => {
   assert.equal(capText(2761792392.4), '27.62亿')
   assert.equal(capText(5.5e8), '5.50亿')

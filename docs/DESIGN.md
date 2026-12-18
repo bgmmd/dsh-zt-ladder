@@ -130,15 +130,18 @@ for (const tab of LADDER) {                 // b2..b7
       : merge(cand,  { tab: tab.key, state, prevLbc: cand.lbc, price: quoteOf(cand), pct: quoteOf(cand) }))
   }
 }
-// 首板：todayPool.filter(p => p.lbc === 1) → state 'sealed'
-// 灰票行情：对 failed/broken 的 code 批量 ulist（60/批）
+// 首板：todayPool.filter(p => p.lbc === 1) → state 'sealed'，按 fbt 升序在最前
+// 首板炸板：zbPool.filter(p => !prevByCode.has(p.c) && !todayByCode.has(p.c)) → state 'broken', tab 'b1'
+//   —— 昨日不在涨停池（否则属于更高梯队）、今日未封板；字段取当日炸板池（p/zdp/fbt/ltsz/zbc/hybk），
+//      没有 fund；b1 tab 额外带 broken 计数，前端排在 sealed 之后并按 pct 降序
+// 灰票行情：对 failed/broken 的 code 批量 ulist（60/批）；首板炸板行同样进入该报价刷新，price/pct/cap 用最新实时值（f21 缺失时保留炸板池 ltsz）
 // 原因：xuangubao[code].stock_reason → 10jqka[code].reason_type → cand.hybk
 ```
 
 排序（Client 侧）：
 - `fbt`：晋级组按 `fbtValue` 升序，未晋级组按 `pct` 降序，两组之间晋级在前；
 - `pct`：按 `pct` 降序/升序混排，缺值恒最后；
-- 首板 tab：按 `fbt` 升序。
+- 首板 tab：封板首板（sealed）按 `fbt` 升序在前，首板炸板（broken）按 `pct` 降序在后；行置灰规则与二板以上一致（`!isPromoted(row)` → `is-grey`），炸板行带橙色「炸板」chip、连板列显示 `—`；工具栏摘要为「今日首板 {count} 家 · 炸板 {broken} 家」。
 
 ## 5. Host 路由契约
 

@@ -318,16 +318,34 @@ export function assembleLadder({ todayPool, prevPool, zbPool, reasonMap = new Ma
   const prevRows = uniquePoolRows(prevPool)
   const zbRows = uniquePoolRows(zbPool)
   const todayByCode = new Map(todayRows.map((item) => [String(item.c), item]))
+  const prevByCode = new Map(prevRows.map((item) => [String(item.c), item]))
   const zbByCode = new Map(zbRows.map((item) => [String(item.c), item]))
   const rows = []
   const tabs = []
   const wanted = new Set(Array.isArray(settings.tabs) && settings.tabs.length > 0 ? settings.tabs : DEFAULTS.tabs)
 
   const firstBoards = todayRows.filter((item) => item.lbc === 1)
+  // Today's broken seals whose attempted board is a first board: not in
+  // yesterday's limit-up pool (otherwise the stock belongs to a higher tab as
+  // yesterday's candidate) and not sealed right now.
+  const firstBroken = wanted.has('b1')
+    ? zbRows.filter((item) => {
+        const code = String(item.c)
+        return !prevByCode.has(code) && !todayByCode.has(code)
+      })
+    : []
   if (wanted.has('b1')) {
-    tabs.push({ key: 'b1', label: '首板', candidates: firstBoards.length, promoted: firstBoards.length })
+    tabs.push({
+      key: 'b1', label: '首板',
+      candidates: firstBoards.length,
+      promoted: firstBoards.length,
+      broken: firstBroken.length,
+    })
     for (const item of firstBoards) {
       rows.push(todayRow(item, { tab: 'b1', state: 'sealed', prevLbc: 0, reasonMap, settings }))
+    }
+    for (const item of firstBroken) {
+      rows.push(brokenFirstBoardRow(item, { reasonMap, settings }))
     }
   }
 
@@ -431,6 +449,42 @@ function candidateRow(item, { tab, state, broken, reasonMap, settings }) {
     zttj: item.zttj,
     prevFbt: shortTime(item.fbt),
     todayZbc: broken?.zbc,
+    reason: reason.text,
+    reasonSource: reason.source,
+    plates: reason.plates,
+  }
+}
+
+/**
+ * Today's first-board attempt that broke: a row from the broken-seal pool with
+ * no prior consecutive board. It is rendered greyed in the 首板 tab, with the
+ * first-seal time and the day's live price/change kept from the ZB pool.
+ */
+function brokenFirstBoardRow(item, { reasonMap, settings }) {
+  const reason = reasonOf(item, reasonMap, settings)
+  const price = Number(item.p)
+  const pct = Number(item.zdp)
+  const zbc = Number(item.zbc)
+  return {
+    code: String(item.c),
+    name: item.n,
+    market: item.m,
+    secid: `${item.m}.${item.c}`,
+    tab: 'b1',
+    state: 'broken',
+    price: Number.isFinite(price) ? round(price / 1000) : undefined,
+    pct: Number.isFinite(pct) ? round(pct) : undefined,
+    lbc: 0,
+    prevLbc: 0,
+    fbt: shortTime(Number(item.fbt)),
+    fbtValue: Number(item.fbt) || undefined,
+    fund: undefined,
+    cap: floatCapOf(item),
+    amount: Number(item.amount) > 0 ? Number(item.amount) : undefined,
+    turnover: Number(item.hs) > 0 ? round(item.hs) : undefined,
+    industry: item.hybk,
+    zttj: item.zttj,
+    todayZbc: zbc > 0 ? zbc : undefined,
     reason: reason.text,
     reasonSource: reason.source,
     plates: reason.plates,

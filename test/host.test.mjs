@@ -86,6 +86,34 @@ test('assembleLadder maps yesterday candidates to today promotion states', () =>
   assert.deepEqual(stats, { limitUp: 8, broken: 1, prevLimitUp: 9, maxBoard: 7 })
 })
 
+test('first-board tab records broken first boards as grey rows', () => {
+  const brokenFirst = {
+    c: '600201', m: 1, n: '炸板首板', p: 5500, zdp: 4.5, zbc: 2, fbt: 93500,
+    ltsz: 1.5e9, hybk: '软件', amount: 1e8, hs: 6.5,
+  }
+  const brokenHigher = { c: '600010', m: 1, n: '掉队首板', p: 10000, zdp: 3.2, zbc: 1, fbt: 93010, hybk: '软件' }
+  const { tabs, rows, stats } = assembleLadder({
+    todayPool: today, prevPool: prev, zbPool: [brokenFirst, brokenHigher], settings,
+  })
+  const b1 = rows.filter((row) => row.tab === 'b1')
+  assert.equal(b1.filter((row) => row.state === 'sealed').length, 2)
+  const broken = b1.filter((row) => row.state === 'broken')
+  assert.equal(broken.length, 1, 'only the attempted first board is added to b1')
+  assert.equal(broken[0].code, '600201')
+  assert.equal(broken[0].price, 5.5)
+  assert.equal(broken[0].pct, 4.5)
+  assert.equal(broken[0].fbt, '09:35:00')
+  assert.equal(broken[0].cap, 1.5e9)
+  assert.equal(broken[0].todayZbc, 2)
+  assert.equal(b1[b1.length - 1].state, 'broken', 'broken first boards sort after sealed ones')
+  const tab = tabs.find((item) => item.key === 'b1')
+  assert.deepEqual([tab.candidates, tab.promoted, tab.broken], [2, 2, 1])
+  // The stock that was on a board yesterday stays in that higher tab, as broken.
+  assert.ok(!b1.some((row) => row.code === '600010'))
+  assert.ok(rows.some((row) => row.tab === 'b2' && row.code === '600010' && row.state === 'broken'))
+  assert.equal(stats.broken, 2)
+})
+
 test('assembleLadder respects the configured tab set', () => {
   const { tabs } = assembleLadder({
     todayPool: today, prevPool: prev, zbPool: zb, settings: resolveConfig({ tabs: ['b1', 'b2'] }),

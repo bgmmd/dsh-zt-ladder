@@ -113,7 +113,7 @@ window.__ModuleLoader__.load({
       'col.reason': '涨停原因 / 题材',
       'col.fbt': '首封',
       'col.fund': '封单',
-      'summary.first': '今日首板 {count} 家 · 全部封板',
+      'summary.first': '今日首板 {count} 家 · 炸板 {broken} 家',
       'summary.ladder': '晋级 {promoted} / 候选 {candidates} · 未晋级 {failed}',
       'legend.promoted': '晋级',
       'legend.failed': '未晋级',
@@ -273,7 +273,7 @@ window.__ModuleLoader__.load({
       'col.reason': 'Reason / theme',
       'col.fbt': 'First seal',
       'col.fund': 'Queue',
-      'summary.first': '{count} first boards today · all sealed',
+      'summary.first': '{count} first boards today · broken {broken}',
       'summary.ladder': 'promoted {promoted} / candidates {candidates} · failed {failed}',
       'legend.promoted': 'promoted',
       'legend.failed': 'failed',
@@ -1723,7 +1723,7 @@ window.__ModuleLoader__.load({
       const summary = filtering === true
         ? tx(t, 'theme.filterSummary', { visible: visibleCount ?? 0, total: totalCount ?? 0 })
         : tab === undefined || tab.key === 'b1'
-          ? tx(t, 'summary.first', { count: tab?.candidates ?? 0 })
+          ? tx(t, 'summary.first', { count: tab?.candidates ?? 0, broken: tab?.broken ?? 0 })
           : tx(t, 'summary.ladder', {
             promoted: tab.promoted,
             candidates: tab.candidates,
@@ -1820,7 +1820,7 @@ window.__ModuleLoader__.load({
           .map((plate) => `<span class="dsh-zt-tag">${esc(plate)}</span>`)
           .join('')
         const reasonText = row.reason !== undefined && row.reason !== '' ? row.reason : tx(t, 'reason.none')
-        const board = tab === 'b1' || row.state === 'sealed'
+        const board = row.state === 'sealed'
           ? `<span class="dsh-zt-board is-muted">${esc(tx(t, 'board.first'))}</span>`
           : row.state === 'promoted'
             ? `<span class="dsh-zt-board"><b>${esc(tx(t, 'board.n', { n: row.lbc }))}</b></span>`
@@ -2274,7 +2274,9 @@ window.__ModuleLoader__.load({
             ? limitDownMeta
             : isPromoted(row)
               ? `${tx(t, 'float.seal')} ${row.fbt ?? '—'} · ${tx(t, 'float.fund')} ${money(row.fund)}`
-              : `${tx(t, 'float.yesterday', { n: row.prevLbc ?? 0 })} · ${tx(t, 'float.today')} ${pctText(row.pct)}`
+              : row.prevLbc > 0
+              ? `${tx(t, 'float.yesterday', { n: row.prevLbc })} · ${tx(t, 'float.today')} ${pctText(row.pct)}`
+              : `${tx(t, 'float.today')} ${pctText(row.pct)}`
 
       const ro = (label, value, className, labelClass) => h('span', { className: 'dsh-zt-float__ro' },
         h('span', { className: `dsh-zt-float__ro-label${labelClass !== undefined ? ` ${labelClass}` : ''}` }, label),
