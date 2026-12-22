@@ -30,7 +30,7 @@ const ReactStub = {
   forwardRef: (fn) => fn,
 }
 const plugin = definition.factory((name) => (name === 'react' ? ReactStub : { createPortal: () => null }))
-const { emaOf, macdOf, macdText, chartSvg, kindFromSecid, secidForCode, priceTextOf, changePctOf, capText, rowsHtml, orderWatchEntries, normalizeWatchGroups, defaultWatchGroups, cleanWatchGroupName, parseRemoteWatchlist } = plugin.__test
+const { emaOf, macdOf, macdText, chartSvg, kindFromSecid, secidForCode, priceTextOf, changePctOf, capText, rowsHtml, orderWatchEntries, normalizeWatchGroups, defaultWatchGroups, cleanWatchGroupName, parseRemoteWatchlist, normalizeWatchSorts } = plugin.__test
 
 const points = (closes) => closes.map((close, index) => {
   const minute = index + 570
@@ -242,15 +242,15 @@ test('orderWatchEntries sorts a group by change with the pinned entry first and 
   }
   const ids = (list) => list.map((entry) => entry.code)
   // Default: original order; the pinned entry is lifted to the top.
-  assert.deepEqual(ids(orderWatchEntries(entries, quotes, undefined, 'default')), ['600001', '000002', '600003', '000004'])
-  assert.deepEqual(ids(orderWatchEntries(entries, quotes, '0.000002', 'default')), ['000002', '600001', '600003', '000004'])
+  assert.deepEqual(ids(orderWatchEntries(entries, quotes, undefined, undefined)), ['600001', '000002', '600003', '000004'])
+  assert.deepEqual(ids(orderWatchEntries(entries, quotes, '0.000002', undefined)), ['000002', '600001', '600003', '000004'])
   // Change descending / ascending inside the group; entries without a quote sink.
-  assert.deepEqual(ids(orderWatchEntries(entries, quotes, undefined, 'pct-desc')), ['600003', '600001', '000002', '000004'])
-  assert.deepEqual(ids(orderWatchEntries(entries, quotes, undefined, 'pct-asc')), ['000002', '600001', '600003', '000004'])
+  assert.deepEqual(ids(orderWatchEntries(entries, quotes, undefined, 'desc')), ['600003', '600001', '000002', '000004'])
+  assert.deepEqual(ids(orderWatchEntries(entries, quotes, undefined, 'asc')), ['000002', '600001', '600003', '000004'])
   // Pinned stays first even when its change is the lowest.
-  assert.deepEqual(ids(orderWatchEntries(entries, quotes, '0.000002', 'pct-desc')), ['000002', '600003', '600001', '000004'])
-  assert.deepEqual(ids(orderWatchEntries(entries, quotes, '1.600003', 'pct-asc')), ['600003', '000002', '600001', '000004'])
-  assert.deepEqual(orderWatchEntries(undefined, undefined, undefined, 'pct-desc'), [])
+  assert.deepEqual(ids(orderWatchEntries(entries, quotes, '0.000002', 'desc')), ['000002', '600003', '600001', '000004'])
+  assert.deepEqual(ids(orderWatchEntries(entries, quotes, '1.600003', 'asc')), ['600003', '000002', '600001', '000004'])
+  assert.deepEqual(orderWatchEntries(undefined, undefined, undefined, 'desc'), [])
 })
 
 test('parseRemoteWatchlist mirrors the Host mapping for the direct fallback', () => {
@@ -275,4 +275,17 @@ test('parseRemoteWatchlist mirrors the Host mapping for the direct fallback', ()
   ])
   assert.deepEqual(parseRemoteWatchlist(null), [])
   assert.deepEqual(parseRemoteWatchlist({ items: [{ code: 'sh000001', name: '上证指数' }] }), [{ code: '000001', name: '上证指数', secid: '1.000001', kind: 'index' }])
+})
+
+test('normalizeWatchSorts keeps per-group directions and migrates the old single value', () => {
+  // Previous global values migrate onto the default group only.
+  assert.deepEqual(normalizeWatchSorts('pct-desc'), { default: 'desc' })
+  assert.deepEqual(normalizeWatchSorts('pct-asc'), { default: 'asc' })
+  // Per-group map: independent directions, invalid ids/directions dropped.
+  assert.deepEqual(normalizeWatchSorts({ n: 'asc', default: 'desc', g1: 'desc', bad: 'sideways', 'bad id!': 'asc' }), {
+    n: 'asc', default: 'desc', g1: 'desc',
+  })
+  assert.deepEqual(normalizeWatchSorts(null), {})
+  assert.deepEqual(normalizeWatchSorts('weird'), {})
+  assert.deepEqual(normalizeWatchSorts(['asc']), {})
 })

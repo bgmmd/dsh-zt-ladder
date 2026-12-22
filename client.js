@@ -128,11 +128,7 @@ window.__ModuleLoader__.load({
       'watch.groupInvalid': '分组名称为空、超过 16 字或已存在',
       'watch.groupMax': '最多 {n} 个分组',
       'watch.emptyGroup': '该分组暂无自选，输入代码、名称、指数或 ETF 添加',
-      'watch.sortTitle': '分组内按涨跌幅排序：默认 / 降序 / 升序',
-      'watch.sort': '排序',
-      'watch.sortDefault': '默认排序',
-      'watch.sortDesc': '涨跌幅 ↓',
-      'watch.sortAsc': '涨跌幅 ↑',
+      'watch.sortTitle': '点击「涨跌幅」切换本组升降序（各分组独立）',
       'watch.sync': '同步',
       'watch.syncing': '同步中…',
       'watch.syncNever': '未同步',
@@ -313,11 +309,7 @@ window.__ModuleLoader__.load({
       'watch.groupInvalid': 'Group name is empty, too long or already exists',
       'watch.groupMax': 'At most {n} groups',
       'watch.emptyGroup': 'This group is empty. Add by code, name, index or ETF.',
-      'watch.sortTitle': 'Sort this group by change: default / descending / ascending',
-      'watch.sort': 'Sort',
-      'watch.sortDefault': 'Default order',
-      'watch.sortDesc': 'Change ↓',
-      'watch.sortAsc': 'Change ↑',
+      'watch.sortTitle': 'Click the change column to sort this group (each group keeps its own order)',
       'watch.sync': 'Sync',
       'watch.syncing': 'Syncing…',
       'watch.syncNever': 'Not synced',
@@ -844,7 +836,7 @@ window.__ModuleLoader__.load({
       const [watch, setWatch] = React.useState(readWatchlist)
       const [groups, setGroups] = React.useState(readWatchGroups)
       const [activeGroup, setActiveGroup] = React.useState(readStoredActiveGroup)
-      const [watchSort, setWatchSort] = React.useState(readStoredWatchSort)
+      const [watchSorts, setWatchSorts] = React.useState(readStoredWatchSorts)
       const [syncState, setSyncState] = React.useState({ status: 'idle' })
       const [watchQuotes, setWatchQuotes] = React.useState({})
       const [watchQuery, setWatchQuery] = React.useState('')
@@ -911,7 +903,7 @@ window.__ModuleLoader__.load({
 
       React.useEffect(() => { storeWatchGroups(groups) }, [groups])
       React.useEffect(() => { storeActiveGroup(activeGroup) }, [activeGroup])
-      React.useEffect(() => { storeWatchSort(watchSort) }, [watchSort])
+      React.useEffect(() => { storeWatchSorts(watchSorts) }, [watchSorts])
       React.useEffect(() => {
         if (!groups.some((group) => group.id === activeGroup)) setActiveGroup(DEFAULT_GROUP_ID)
       }, [groups, activeGroup])
@@ -920,6 +912,13 @@ window.__ModuleLoader__.load({
         setWatch((current) => {
           const next = current.filter((entry) => ids.has(entry.group))
           return next.length === current.length ? current : next
+        })
+        setWatchSorts((current) => {
+          const keys = Object.keys(current)
+          if (keys.every((key) => ids.has(key))) return current
+          const next = {}
+          for (const key of keys) if (ids.has(key)) next[key] = current[key]
+          return next
         })
       }, [groups])
 
@@ -1221,11 +1220,22 @@ window.__ModuleLoader__.load({
         if (target === undefined || target.builtin === true) return
         setGroups((current) => current.filter((group) => group.id !== id))
         setWatch((current) => current.filter((entry) => entry.group !== id))
+        // Each group owns its sort direction; drop it together with the group.
+        setWatchSorts((current) => {
+          if (!(id in current)) return current
+          const next = { ...current }
+          delete next[id]
+          return next
+        })
         setActiveGroup((current) => (current === id ? DEFAULT_GROUP_ID : current))
         setSyncState({ status: 'idle' })
       }
-      function cycleWatchSort() {
-        setWatchSort((current) => (current === 'default' ? 'pct-desc' : current === 'pct-desc' ? 'pct-asc' : 'default'))
+      /** Header click: first sorts descending, then toggles ascending/descending for this group only. */
+      function toggleWatchSort() {
+        setWatchSorts((current) => {
+          const direction = current[activeGroup]
+          return { ...current, [activeGroup]: direction === 'desc' ? 'asc' : 'desc' }
+        })
       }
       /** Pin / unpin one watchlist entry; the pin survives in storage. */
       function togglePin(entry) {
@@ -1309,7 +1319,7 @@ window.__ModuleLoader__.load({
         notice: watchNotice,
         groups,
         activeGroup,
-        watchSort,
+        sortDir: watchSorts[activeGroup],
         syncState,
         onQuery: (value) => { setWatchQuery(value); setWatchNotice(undefined) },
         onAdd: addWatch,
@@ -1328,7 +1338,7 @@ window.__ModuleLoader__.load({
         onCreateGroup: createGroup,
         onRenameGroup: renameGroup,
         onDeleteGroup: deleteGroup,
-        onCycleSort: cycleWatchSort,
+        onToggleSort: toggleWatchSort,
         onSync: () => { void syncRemoteWatchlist(activeGroup) },
       })
 
@@ -1563,23 +1573,19 @@ window.__ModuleLoader__.load({
     /** Self-maintained watchlist tab: custom groups, per-group change sort, remote sync. */
     function WatchView({
       t, watch, quotes, pinned, today, query, results, notice,
-      groups, activeGroup, watchSort, syncState,
+      groups, activeGroup, sortDir, syncState,
       onQuery, onAdd, onRemove, onTogglePin, onSubmit, onHover, onLeave,
-      onSelectGroup, onCreateGroup, onRenameGroup, onDeleteGroup, onCycleSort, onSync,
+      onSelectGroup, onCreateGroup, onRenameGroup, onDeleteGroup, onToggleSort, onSync,
     }) {
       const [editing, setEditing] = React.useState(undefined)
       const [groupError, setGroupError] = React.useState('')
       const active = groups.find((group) => group.id === activeGroup) ?? groups[0]
       const groupEntries = watch.filter((entry) => entry.group === activeGroup)
       // Entries are identified by secid: `000001` is both 平安银行 and 上证指数.
-      const ordered = orderWatchEntries(groupEntries, quotes, pinned, watchSort)
+      // `sortDir` belongs to the active group only (undefined = natural order).
+      const ordered = orderWatchEntries(groupEntries, quotes, pinned, sortDir)
       const counts = {}
       for (const entry of watch) counts[entry.group] = (counts[entry.group] ?? 0) + 1
-      const sortLabel = watchSort === 'pct-desc'
-        ? tx(t, 'watch.sortDesc')
-        : watchSort === 'pct-asc'
-          ? tx(t, 'watch.sortAsc')
-          : tx(t, 'watch.sortDefault')
       const syncing = syncState?.status === 'syncing'
       const syncLabel = syncing
         ? tx(t, 'watch.syncing')
@@ -1662,15 +1668,12 @@ window.__ModuleLoader__.load({
               h('button', { type: 'button', className: 'dsh-zt-watch__group-action', onClick: cancelEdit }, tx(t, 'watch.groupCancel')))
             : null,
           groupError !== '' ? h('div', { className: 'dsh-zt-watch__group-error' }, tx(t, groupError)) : null,
-          h('div', { className: 'dsh-zt-watch__group-tools' },
-            active?.source === 'remote'
-              ? h('span', { className: 'dsh-zt-watch__sync', title: tx(t, 'watch.syncTitle') },
+          active?.source === 'remote'
+            ? h('div', { className: 'dsh-zt-watch__group-tools' },
+              h('span', { className: 'dsh-zt-watch__sync', title: tx(t, 'watch.syncTitle') },
                 h('span', { className: 'dsh-zt-watch__sync-state num' }, syncLabel),
-                h('button', { type: 'button', className: 'dsh-zt-watch__group-action is-sync', disabled: syncing, onClick: () => onSync(activeGroup) }, tx(t, 'watch.sync')))
-              : null,
-            h('button', { type: 'button', className: 'dsh-zt-watch__sort', title: tx(t, 'watch.sortTitle'), 'aria-label': tx(t, 'watch.sortTitle'), onClick: onCycleSort },
-              h('span', null, tx(t, 'watch.sort')),
-              h('b', null, sortLabel)))),
+                h('button', { type: 'button', className: 'dsh-zt-watch__group-action is-sync', disabled: syncing, onClick: () => onSync(activeGroup) }, tx(t, 'watch.sync'))))
+            : null),
         h('div', { className: 'dsh-zt-watch__add' },
           h('input', {
             className: 'dsh-zt-watch__input',
@@ -1713,7 +1716,17 @@ window.__ModuleLoader__.load({
             h('div', { className: 'dsh-zt-watch__row dsh-zt-watch__head' },
               h('span', null, tx(t, 'watch.stock')),
               h('span', { className: 'r' }, tx(t, 'watch.price')),
-              h('span', { className: 'r' }, tx(t, 'watch.pct')),
+              // Clicking the change column toggles this group's asc/desc sort.
+              h('button', {
+                type: 'button',
+                className: `dsh-zt-watch__sort-head${sortDir === undefined ? '' : ' is-active'}`,
+                'data-sort': sortDir ?? 'none',
+                title: tx(t, 'watch.sortTitle'),
+                'aria-label': tx(t, 'watch.sortTitle'),
+                onClick: onToggleSort,
+              },
+              h('span', null, tx(t, 'watch.pct')),
+              h('span', { className: 'dsh-zt-watch__sort-arrow', 'aria-hidden': 'true' }, sortDir === 'desc' ? '↓' : sortDir === 'asc' ? '↑' : '↕')),
               h('span', { className: 'r' }, tx(t, 'col.cap')),
               h('span', { className: 'dsh-zt-watch__pin-head' }, tx(t, 'watch.pin')),
               h('span', null, '')),
@@ -3108,17 +3121,35 @@ window.__ModuleLoader__.load({
     function storeActiveGroup(id) {
       try { window.localStorage?.setItem(WATCH_GROUP_KEY, id) } catch { /* storage is optional */ }
     }
-    /** Sort inside a watchlist group: manual order, or by change desc / asc. */
-    function readStoredWatchSort() {
+    /**
+     * Per-group watchlist sort directions: `{ [groupId]: 'desc' | 'asc' }`.
+     * Groups without an entry keep their natural order. The earlier single
+     * global value (`pct-desc` / `pct-asc`) migrates onto the default group.
+     * Pure: exported for tests.
+     */
+    function normalizeWatchSorts(value) {
+      const map = {}
+      if (value === 'pct-desc' || value === 'pct-asc') return { [DEFAULT_GROUP_ID]: value === 'pct-desc' ? 'desc' : 'asc' }
+      if (value === null || typeof value !== 'object' || Array.isArray(value)) return map
+      for (const [id, direction] of Object.entries(value)) {
+        if (/^[a-z0-9_-]{1,24}$/.test(id) && (direction === 'desc' || direction === 'asc')) map[id] = direction
+      }
+      return map
+    }
+    function readStoredWatchSorts() {
       try {
-        const stored = window.localStorage?.getItem(WATCH_SORT_KEY)
-        return stored === 'pct-desc' || stored === 'pct-asc' ? stored : 'default'
+        const raw = window.localStorage?.getItem(WATCH_SORT_KEY)
+        if (raw === null || raw === undefined || raw === '') return {}
+        return normalizeWatchSorts(JSON.parse(raw))
       } catch {
-        return 'default'
+        return {}
       }
     }
-    function storeWatchSort(value) {
-      try { window.localStorage?.setItem(WATCH_SORT_KEY, value) } catch { /* storage is optional */ }
+    function storeWatchSorts(map) {
+      try {
+        if (map === null || typeof map !== 'object' || Object.keys(map).length === 0) window.localStorage?.removeItem(WATCH_SORT_KEY)
+        else window.localStorage?.setItem(WATCH_SORT_KEY, JSON.stringify(map))
+      } catch { /* storage is optional */ }
     }
     /** `HH:MM` in local time for a sync timestamp. */
     function clockText(at) {
@@ -3128,15 +3159,16 @@ window.__ModuleLoader__.load({
 
     /**
      * Visible rows of one group: the pinned entry stays first, the rest follow
-     * the group's sort (`pct-desc` / `pct-asc` by live change; entries without
-     * a quote always sink to the bottom). Pure: exported for tests.
+     * the group's own sort (`desc` / `asc` by live change; entries without a
+     * quote always sink to the bottom; `undefined` keeps the natural order).
+     * Pure: exported for tests.
      */
-    function orderWatchEntries(entries, quotes, pinned, sort) {
+    function orderWatchEntries(entries, quotes, pinned, direction) {
       const list = Array.isArray(entries) ? entries : []
       const pinnedEntry = pinned === undefined ? undefined : list.find((entry) => entry.secid === pinned)
       const rest = pinnedEntry === undefined ? [...list] : list.filter((entry) => entry !== pinnedEntry)
-      if (sort === 'pct-desc' || sort === 'pct-asc') {
-        const sign = sort === 'pct-desc' ? -1 : 1
+      if (direction === 'desc' || direction === 'asc') {
+        const sign = direction === 'desc' ? -1 : 1
         rest.sort((a, b) => {
           const pa = quotes?.[a.secid]?.pct
           const pb = quotes?.[b.secid]?.pct
@@ -3432,14 +3464,16 @@ window.__ModuleLoader__.load({
 .dsh-zt-watch__group-tools { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; flex: none; }
 .dsh-zt-watch__sync { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--dsw-alias-label-secondary, #6b7280); white-space: nowrap; }
 .dsh-zt-watch__sync-state { font-variant-numeric: tabular-nums; }
-.dsh-zt-watch__sort {
-  display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 9px; flex: none;
-  border: 1px solid var(--dsw-alias-border-l2, #d4d8df); border-radius: 7px;
-  background: transparent; color: var(--dsw-alias-label-secondary, #6b7280);
-  font: inherit; font-size: 10.5px; cursor: pointer; white-space: nowrap;
+.dsh-zt-watch__sort-head {
+  display: inline-flex; align-items: center; justify-content: flex-end; gap: 2px;
+  height: 100%; min-width: 0; padding: 0; border: 0; border-radius: 0;
+  background: transparent; color: inherit; font: inherit; font-size: 10px; cursor: pointer; white-space: nowrap;
 }
-.dsh-zt-watch__sort:hover { color: var(--dsw-alias-label-primary, #1d2129); background: var(--dsw-alias-bg-layer-2, #eef0f4); }
-.dsh-zt-watch__sort b { font-weight: 600; color: var(--dsw-alias-label-primary, #1d2129); }
+.dsh-zt-watch__sort-head:hover { color: var(--dsw-alias-label-primary, #1d2129); }
+.dsh-zt-watch__sort-head.is-active { color: var(--dsw-alias-brand-primary, #4d6bfe); font-weight: 600; }
+.dsh-zt-watch__sort-head:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary, #4d6bfe); outline-offset: -2px; }
+.dsh-zt-watch__sort-arrow { font-size: 9.5px; opacity: .65; line-height: 1; }
+.dsh-zt-watch__sort-head.is-active .dsh-zt-watch__sort-arrow { opacity: 1; }
 .dsh-zt-watch__add { display: flex; gap: 8px; flex: none; }
 .dsh-zt-watch__input {
   flex: 1; height: 30px; padding: 0 10px; outline: none;
@@ -3866,7 +3900,7 @@ window.__ModuleLoader__.load({
       // Pure helpers exposed for the Host-side client tests (loaded without a page).
       __test: {
         emaOf, macdOf, macdText, chartSvg, kindFromSecid, secidForCode, priceTextOf, changePctOf, capText, rowsHtml,
-        orderWatchEntries, normalizeWatchGroups, defaultWatchGroups, cleanWatchGroupName, parseRemoteWatchlist,
+        orderWatchEntries, normalizeWatchGroups, defaultWatchGroups, cleanWatchGroupName, parseRemoteWatchlist, normalizeWatchSorts,
       },
       apply(ctx) {
         ctx.effect(() => {
