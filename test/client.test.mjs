@@ -30,7 +30,7 @@ const ReactStub = {
   forwardRef: (fn) => fn,
 }
 const plugin = definition.factory((name) => (name === 'react' ? ReactStub : { createPortal: () => null }))
-const { emaOf, macdOf, macdText, chartSvg, kindFromSecid, secidForCode, priceTextOf, changePctOf, capText, rowsHtml } = plugin.__test
+const { emaOf, macdOf, macdText, chartSvg, kindFromSecid, secidForCode, priceTextOf, changePctOf, capText, rowsHtml, orderWatchEntries, normalizeWatchGroups, defaultWatchGroups, cleanWatchGroupName } = plugin.__test
 
 const points = (closes) => closes.map((close, index) => {
   const minute = index + 570
@@ -188,4 +188,67 @@ test('rowsHtml renders the float-cap column between board and reason', () => {
   // A missing cap still renders the column as an em dash.
   const missing = rowsHtml([{ ...row, cap: undefined }], (key) => key, 'b2')
   assert.ok(missing.includes('dsh-zt-cap num">—<'))
+})
+
+test('defaultWatchGroups seeds 自选 plus the remote-synced N group', () => {
+  assert.deepEqual(defaultWatchGroups(), [
+    { id: 'default', name: '自选', builtin: true },
+    { id: 'n', name: 'N', source: 'remote' },
+  ])
+})
+
+test('cleanWatchGroupName trims, collapses spaces and caps at 16 chars', () => {
+  assert.equal(cleanWatchGroupName('  我的   分组  '), '我的 分组')
+  assert.equal(cleanWatchGroupName('   '), '')
+  assert.equal(cleanWatchGroupName(undefined), '')
+  assert.equal(cleanWatchGroupName('一二三四五六七八九十一二三四五六七八'), '一二三四五六七八九十一二三四五六')
+})
+
+test('normalizeWatchGroups enforces the builtin first, valid ids, unique names and caps', () => {
+  // Any explicit list keeps the builtin group first; it never re-adds a deleted N.
+  assert.deepEqual(normalizeWatchGroups([]), [{ id: 'default', name: '自选', builtin: true }])
+  const normalized = normalizeWatchGroups([
+    { id: 'n', name: 'N', source: 'remote', syncedAt: 123456 },
+    { id: 'g1', name: '成长' },
+    { id: 'g1', name: '重复 id' },
+    { id: 'bad id!', name: '非法' },
+    { id: 'g2', name: '成长' },
+    { id: 'default', name: '随便改' },
+    { id: 'g3', name: '   ' },
+    { id: 'g4', name: '周期', source: 'remote' },
+  ])
+  assert.deepEqual(normalized, [
+    { id: 'default', name: '自选', builtin: true },
+    { id: 'n', name: 'N', source: 'remote', syncedAt: 123456 },
+    { id: 'g1', name: '成长' },
+    { id: 'g4', name: '周期', source: 'remote' },
+  ])
+  const many = Array.from({ length: 20 }, (unused, i) => ({ id: `g${i}`, name: `组${i}` }))
+  assert.equal(normalizeWatchGroups(many).length, 12)
+  assert.equal(normalizeWatchGroups(undefined)[0].id, 'default')
+})
+
+test('orderWatchEntries sorts a group by change with the pinned entry first and missing quotes last', () => {
+  const entries = [
+    { secid: '1.600001', code: '600001', group: 'n' },
+    { secid: '0.000002', code: '000002', group: 'n' },
+    { secid: '1.600003', code: '600003', group: 'n' },
+    { secid: '0.000004', code: '000004', group: 'n' },
+  ]
+  const quotes = {
+    '1.600001': { pct: 1.5 },
+    '0.000002': { pct: -0.3 },
+    '1.600003': { pct: 2.2 },
+  }
+  const ids = (list) => list.map((entry) => entry.code)
+  // Default: original order; the pinned entry is lifted to the top.
+  assert.deepEqual(ids(orderWatchEntries(entries, quotes, undefined, 'default')), ['600001', '000002', '600003', '000004'])
+  assert.deepEqual(ids(orderWatchEntries(entries, quotes, '0.000002', 'default')), ['000002', '600001', '600003', '000004'])
+  // Change descending / ascending inside the group; entries without a quote sink.
+  assert.deepEqual(ids(orderWatchEntries(entries, quotes, undefined, 'pct-desc')), ['600003', '600001', '000002', '000004'])
+  assert.deepEqual(ids(orderWatchEntries(entries, quotes, undefined, 'pct-asc')), ['000002', '600001', '600003', '000004'])
+  // Pinned stays first even when its change is the lowest.
+  assert.deepEqual(ids(orderWatchEntries(entries, quotes, '0.000002', 'pct-desc')), ['000002', '600003', '600001', '000004'])
+  assert.deepEqual(ids(orderWatchEntries(entries, quotes, '1.600003', 'pct-asc')), ['600003', '000002', '600001', '000004'])
+  assert.deepEqual(orderWatchEntries(undefined, undefined, undefined, 'pct-desc'), [])
 })

@@ -151,7 +151,8 @@ for (const tab of LADDER) {                 // b2..b7
 | `/dsh-zt-ladder/api/timeline` | POST | `{ code: string, secid: string }` | timeline 结构 |
 | `/dsh-zt-ladder/api/meta` | POST | `{}` | `{ tradeDate, prevTradeDate, fetchedAt, sources: {em, xgb, ths} }` |
 | `/dsh-zt-ladder/api/search` | POST | `{ query: string }` | `{ ok, results: [{ code, name, secid, kind }] }`；`kind` 为 `stock` / `index` / `fund`（按 secid 代码段判定）；放行 A 股、北交所个股、全部 A 股指数与沪深场内基金（ETF/LOF/REIT），过滤场外基金与港股美股；最多 8 条 |
-| `/dsh-zt-ladder/api/watch` | POST | `{ secids: string[], withReason?: boolean }` | `{ ok, marketOpen, quotes: [{ code, secid, name, price, pct, kind, industry, reason?, reasonSource?, reasonDate?, plates? }] }`；按 `secid` 匹配（`000001` 既是平安银行也是上证指数）；`withReason` 只在自选 tab 使用（今日 + 此前 5 个交易日的涨停原因，各日带自己的日期，合并结果缓存数分钟、过期先返回旧值再后台刷新，冷启动最多等 1.5s 不阻塞行情）；置顶轮询不带它；`marketOpen` 只按上海时钟计算（`marketStatusOf`），不触发日历/涨停池请求，供置顶行情轮询在休市时降速 |
+| `/dsh-zt-ladder/api/watch` | POST | `{ secids: string[], withReason?: boolean }` | `{ ok, marketOpen, quotes: [{ code, secid, name, price, pct, kind, industry, reason?, reasonSource?, reasonDate?, plates?, cap? }] }`；按 `secid` 匹配（`000001` 既是平安银行也是上证指数）；`cap` 取 ulist `f21`（指数不给）；`withReason` 只在自选 tab 使用（今日 + 此前 5 个交易日的涨停原因，各日带自己的日期，合并结果缓存数分钟、过期先返回旧值再后台刷新，冷启动最多等 1.5s 不阻塞行情）；置顶轮询不带它；`marketOpen` 只按上海时钟计算（`marketStatusOf`），不触发日历/涨停池请求，供置顶行情轮询在休市时降速 |
+| `/dsh-zt-ladder/api/watch-source` | POST | `{}` | Host 代理 `GET {watchSourceUrl}`（默认 `http://192.168.31.3:8090/api/watchlist`，选股管理系统的自选列表 `{ items: [{ code: 'sh600185', name: '珠免集团', ... }] }`）；`parseWatchSource` 把 `sh/sz/bj` 前缀或裸 6 位代码映射为 `{ code, name, secid, kind }`，按 secid 去重、跳过无效/港股美股，上限 300；返回 `{ ok, items, source, fetchedAt }`，失败 `{ ok:false, error:'watch-source' }`；单飞、`getJson` 重试 1 次 |
 | `/dsh-zt-ladder/api/sprint` | POST | `{}` | `{ ok, tradeDate, fetchedAt, gapPct, marketOpen, rows: [{ code, name, secid, price, pct, limitPrice, gapPct, boardLevel, boardLabel, prevLbc, reason, plates, industry, state: "sprint" }] }` |
 | `/dsh-zt-ladder/api/limitdown` | POST | `{}` | `{ ok, tradeDate, fetchedAt, marketStatus, marketOpen, stats: { sealed, opened, total }, rows: [{ code, name, secid, price, pct, days, openCount, sealFund, lastSeal, amount, turnover, industry, sealed, state: "limitdown" }] }` |
 | `/dsh-zt-ladder/api/daily` | POST | `{ secid: string, limit?: 30..250 }` | `{ ok, secid, name, source: 'eastmoney' \| 'tencent', limit, fetchedAt, rows: [{ date, open, close, high, low, volume(手), amount, amplitude, pct, turnover }] }` |
@@ -218,7 +219,10 @@ for (const tab of LADDER) {                 // b2..b7
 
 ### 7.3 悬停分时 / 日K 浮窗
 - 分时卡片 300px 宽（分时视图高约 336px，含 MACD 副图）、日K 卡片 600×460（随视图切换并重新夹取位置）：头部（名称/代码/状态/现价/涨跌幅）→「分时 / 日K」切换（日K 右侧带缩放提示/复位）→ 主读数条 →（分时）图表与 MACD 副图 → MACD 读数条 → 图例 → 底部（封板信息或昨日板数）。分时仍为内联 SVG；日K 为内联打包的 KLineChart canvas（约 240KB）。
-- 自选 tab：`/api/search` 代理东财 suggest（代码/名称/拼音 → `code/name/secid/kind`），`/api/watch` 批量拉 ulist 报价；自选数组存 localStorage，3 秒刷新现价/涨跌幅；列：名称/代码、价格、涨跌幅、**流通市值**（`/api/watch` 的 `cap`，来自 ulist `f21`，指数不给）、置顶、删除；悬停任意自选行复用分时浮窗，头部标注「自选 · 今日涨跌幅」。
+- 自选 tab：`/api/search` 代理东财 suggest（代码/名称/拼音 → `code/name/secid/kind`），`/api/watch` 批量拉 ulist 报价；自选条目按分组存 localStorage（`dsh-zt-ladder:watchlist`，每条带 `group`，旧数据无 `group` 迁移到 `default`；`n` 组远程同步来的条目带 `source:'remote'`），3 秒刷新现价/涨跌幅；列：名称/代码、价格、涨跌幅、**流通市值**（`/api/watch` 的 `cap`，来自 ulist `f21`，指数不给）、置顶、删除；悬停任意自选行复用分时浮窗，头部标注「自选 · 今日涨跌幅」。
+- 自选分组：`dsh-zt-ladder:watch-groups` 存分组数组 `[{ id, name, builtin? , source?:'remote', syncedAt? }]`（默认/旧数据无该键时种子为「自选」内置组 + 「N」远程同步组；显式存过则尊重用户删除，不自动补回 N），`dsh-zt-ladder:watch-group` 存当前分组 id。内置组不可重命名/删除；自定义组 `g…` 通过 `normalizeWatchGroups` 校验 id `[a-z0-9_-]{1,24}`、名称去首尾空白/合并空格/截断 16 字、按名称（忽略大小写）去重、最多 12 个。`WatchView` 内联新建/重命名（Enter 提交、Esc 取消），空/超长/重名显示错误。`addWatch`/搜索建议过滤/`removeWatch` 都只作用于当前分组：同一 secid 可同时属于多个分组；置顶仍全局唯一（按 secid），只要该标的存在于任一分组就保留置顶，全部移除时自动 unpin。删除分组会同时移除该组条目并把当前分组切回「自选」。分组条每个 chip 显示组内数量。
+- 分组内涨跌幅排序：`watchSort` 取 `default` / `pct-desc` / `pct-asc`（`dsh-zt-ladder:watch-sort` 持久化），点排序按钮循环切换。`orderWatchEntries(entries, quotes, pinned, sort)` 纯函数：先按当前分组过滤，置顶行固定第一，其余按 `quote.pct` 升降序（无行情恒沉底，稳定排序）。排序只影响当前分组视图，不改变存储顺序。
+- 远程自选同步：`/api/watch-source` 拉取远程选股管理系统的自选列表；首次挂载面板时若存在 `source:'remote'` 分组且无 `syncedAt` 就自动同步（即使当前不在自选 tab），之后进入自选 tab 且距上次同步超过 `WATCH_SYNC_STALE_MS = 60s` 时后台刷新，分组栏「同步」按钮随时手动触发；同步中按钮禁用并显示「同步中…」，成功更新 `syncedAt` 显示「已同步 HH:MM」，失败保留原数据并显示「同步失败」。合并规则：远端条目以 `source:'remote'` 镜像替换（远端删掉的会移除），该组里手动添加的条目保留且优先（同 secid 不重复）；`syncInflight` ref 防并发，`groupsRef` 防分组在请求期间被删后写回孤儿条目。
 - 自选行两行布局：第一行名称 / 代码 / 市场 / 指数·基金·置顶标签；第二行题材标签（最多 2 个，取原因里的关联题材或 `reason_type` 拆分，缺失时行业兜底）+ 近期涨停原因（单行省略，非当日原因前置 `MM-DD` 小徽标）。没有题材也没有原因的行不显示第二行。股票行固定两行高度（`is-stock`，避免首帧无行情时行高跳动），指数行保持单行；窄视口（≤720px）收窄各数值列并隐藏代码与市场徽标。
 - 自选原因链路：`/api/watch` 带 `withReason: true` 时，Host 合并「今日原因」（选股宝 → 同花顺，与整梯同源）与「历史原因」（同花顺按日期查询的涨停池，回看此前 5 个交易日），最近一次涨停覆盖更早的；**今日、前一日、更早几日分别带各自日期**，前一日涨停的股票不会被标记成今日。合并结果按交易日缓存，TTL 取 `max(120s, reasonRefreshSec×4)`，同源请求单飞；缓存过期时先返回旧值、后台刷新（stale-while-revalidate），冷启动最多等 1.5s 再让下一次轮询补上，避免拖慢行情返回。置顶轮询不带该参数；自选里全是指数时也不触发。
 - 自选唯一键是 `secid`（`市场.代码`），不是 6 位代码：`000001` 同时是平安银行（`0.000001`）和上证指数（`1.000001`）。批量报价按 `f13.f12` 建 Map，分时/日K 的市场前缀取 `secid` 第 1 位（`1`→沪、`0`→深/北），不再按代码首位猜。旧数据的自选（只有 code / 旧 secid）在读取时迁移，置顶键从 6 位代码升级为 secid。
@@ -269,6 +273,7 @@ for (const tab of LADDER) {                 // b2..b7
         reasonSources: [xuangubao, 10jqka, eastmoney]
         httpTimeoutMs: 8000
         proxy: ''                # 预留
+        watchSourceUrl: 'http://192.168.31.3:8090/api/watchlist'  # 远程自选列表，同步到 N 分组
 ```
 
 配置读取遵循 DSH 习惯：`export const Config` + `apply(ctx, config)`，非法值回落默认。

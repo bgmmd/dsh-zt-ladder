@@ -65,6 +65,10 @@ const DEFAULTS = {
   httpTimeoutMs: 8000,
   maxReasonLength: 160,
   proxy: '',
+  // Remote watchlist service ("选股管理系统"): its `/api/watchlist` returns
+  // `{ items: [{ code: 'sh600185', name: '珠免集团', ... }] }`. Synced into the
+  // watchlist's "N" group from the Client.
+  watchSourceUrl: 'http://192.168.31.3:8090/api/watchlist',
 }
 
 /** Services this bundle needs before it activates. */
@@ -107,6 +111,7 @@ const dailyInflight = new Map()
 let timelineActive = 0
 const timelineWaiters = []
 let ladderInflight
+let watchSourceInflight
 let sprintInflight
 /** Eastmoney's trends endpoint is skipped for a while after a socket reset. */
 let emTimelineBlockedUntil = 0
@@ -129,6 +134,7 @@ export function apply(ctx, config) {
     sprint: () => sprintOf(settings),
     limitdown: () => limitDownOf(settings),
     daily: (body) => dailyOf(settings, body),
+    'watch-source': () => watchSourceOf(settings),
   }
   for (const [action, run] of Object.entries(handlers)) {
     ctx.effect(
@@ -1019,7 +1025,7 @@ async function watchOf(settings, body) {
   const raw = Array.isArray(body?.secids) ? body.secids : []
   const secids = [...new Set(raw.map((value) => String(value)))]
     .filter((value) => /^\d\.\d{6}$/.test(value))
-    .slice(0, 80)
+    .slice(0, 220)
   // Clock-only phase, so a caller that keeps polling outside trading hours
   // (the pinned quote in the header trigger) can slow down without a calendar
   // lookup or an extra pool probe on every tick.
@@ -1063,6 +1069,69 @@ async function watchOf(settings, body) {
   } catch (error) {
     return { ok: false, error: 'quotes', detail: describe(error), marketOpen }
   }
+}
+
+/* ---------------------------------------------------------------------------
+ * Remote watchlist source (选股管理系统 /api/watchlist)
+ * ------------------------------------------------------------------------- */
+
+/**
+ * Map one remote watchlist payload to this plugin's watchlist entries.
+ * Remote codes are exchange-prefixed (`sh600185`, `sz002889`, `bj430047`);
+ * bare six-digit codes fall back to the SH/SZ/Beijing prefix rules.
+ * Pure: exported for tests.
+ */
+export function parseWatchSource(payload) {
+  const items = Array.isArray(payload?.items) ? payload.items : []
+  const seen = new Set()
+  const list = []
+  for (const item of items) {
+    const raw = String(item?.code ?? '').trim().toLowerCase()
+    const prefixed = /^(sh|sz|bj)(\d{6})$/.exec(raw)
+    let code
+    let market
+    if (prefixed !== null) {
+      code = prefixed[2]
+      // Shanghai is market 1; Shenzhen and Beijing are both market 0.
+      market = prefixed[1] === 'sh' ? '1' : '0'
+    } else if (/^\d{6}$/.test(raw)) {
+      code = raw
+      market = /^[56]/.test(code) ? '1' : '0'
+    } else {
+      continue
+    }
+    const secid = `${market}.${code}`
+    if (seen.has(secid)) continue
+    seen.add(secid)
+    list.push({
+      code,
+      name: typeof item?.name === 'string' ? item.name : '',
+      secid,
+      kind: securityKind(secid) ?? 'stock',
+    })
+    if (list.length >= 300) break
+  }
+  return list
+}
+
+/** Fetch and map the remote watchlist; single-flight, one retry in getJson. */
+async function watchSourceOf(settings) {
+  if (watchSourceInflight !== undefined) return watchSourceInflight
+  watchSourceInflight = (async () => {
+    try {
+      const json = await getJson(
+        settings.watchSourceUrl,
+        { 'user-agent': UA, accept: 'application/json' },
+        settings.httpTimeoutMs,
+      )
+      return { ok: true, items: parseWatchSource(json), source: settings.watchSourceUrl, fetchedAt: Date.now() }
+    } catch (error) {
+      return { ok: false, error: 'watch-source', detail: describe(error) }
+    } finally {
+      watchSourceInflight = undefined
+    }
+  })()
+  return watchSourceInflight
 }
 
 /* ---------------------------------------------------------------------------
@@ -1971,6 +2040,11 @@ export function resolveConfig(input) {
   settings.tabs = settings.tabs.filter((key) => typeof key === 'string' && LEVELS.some((meta) => meta.key === key))
   if (settings.tabs.length === 0) settings.tabs = [...DEFAULTS.tabs]
   if (typeof settings.proxy !== 'string') settings.proxy = ''
+  if (typeof settings.watchSourceUrl !== 'string' || !/^https?:\/\/\S+$/i.test(settings.watchSourceUrl.trim())) {
+    settings.watchSourceUrl = DEFAULTS.watchSourceUrl
+  } else {
+    settings.watchSourceUrl = settings.watchSourceUrl.trim()
+  }
   return settings
 }
 

@@ -27,6 +27,15 @@ window.__ModuleLoader__.load({
     const DAILY_CHART_HEIGHT = 250
     const HOVER_DELAY_MS = 160
     const WATCH_KEY = `${PACKAGE}:watchlist`
+    const WATCH_GROUPS_KEY = `${PACKAGE}:watch-groups`
+    const WATCH_GROUP_KEY = `${PACKAGE}:watch-group`
+    const WATCH_SORT_KEY = `${PACKAGE}:watch-sort`
+    const DEFAULT_GROUP_ID = 'default'
+    const REMOTE_GROUP_ID = 'n'
+    const MAX_WATCH_GROUPS = 12
+    const MAX_WATCH_ROWS = 300
+    /** How long a remote-group sync stays fresh before switching to it refetches. */
+    const WATCH_SYNC_STALE_MS = 60000
     const WATCH_REFRESH_MS = 3000
     const PIN_KEY = `${PACKAGE}:pinned`
     /** Pinned quote cadence in the header trigger: live during the session, slow otherwise. */
@@ -104,6 +113,30 @@ window.__ModuleLoader__.load({
       'watch.stock': '名称 / 代码',
       'watch.price': '现价',
       'watch.pct': '涨跌幅',
+      'watch.groupsAria': '自选分组',
+      'watch.groupDefault': '自选',
+      'watch.groupNew': '+ 新建分组',
+      'watch.groupNamePh': '分组名称（最多 16 字）',
+      'watch.groupCreate': '创建',
+      'watch.groupRename': '重命名',
+      'watch.groupDelete': '删除分组',
+      'watch.groupSave': '保存',
+      'watch.groupCancel': '取消',
+      'watch.groupInvalid': '分组名称为空、超过 16 字或已存在',
+      'watch.groupMax': '最多 {n} 个分组',
+      'watch.emptyGroup': '该分组暂无自选，输入代码、名称、指数或 ETF 添加',
+      'watch.sortTitle': '分组内按涨跌幅排序：默认 / 降序 / 升序',
+      'watch.sort': '排序',
+      'watch.sortDefault': '默认排序',
+      'watch.sortDesc': '涨跌幅 ↓',
+      'watch.sortAsc': '涨跌幅 ↑',
+      'watch.sync': '同步',
+      'watch.syncing': '同步中…',
+      'watch.syncNever': '未同步',
+      'watch.synced': '已同步 {time}',
+      'watch.syncFailed': '同步失败',
+      'watch.syncTitle': '从远程选股系统的自选列表同步到该分组（远端删除的会移除，手动加入的保留）',
+      'watch.groupRemoteTitle': '远程同步分组',
       'tabs.aria': '连板梯队',
       'col.name': '名称 / 代码',
       'col.price': '价格',
@@ -264,6 +297,30 @@ window.__ModuleLoader__.load({
       'watch.stock': 'Name / code',
       'watch.price': 'Price',
       'watch.pct': 'Change',
+      'watch.groupsAria': 'Watchlist groups',
+      'watch.groupDefault': 'Watchlist',
+      'watch.groupNew': '+ New group',
+      'watch.groupNamePh': 'Group name (max 16 chars)',
+      'watch.groupCreate': 'Create',
+      'watch.groupRename': 'Rename',
+      'watch.groupDelete': 'Delete group',
+      'watch.groupSave': 'Save',
+      'watch.groupCancel': 'Cancel',
+      'watch.groupInvalid': 'Group name is empty, too long or already exists',
+      'watch.groupMax': 'At most {n} groups',
+      'watch.emptyGroup': 'This group is empty. Add by code, name, index or ETF.',
+      'watch.sortTitle': 'Sort this group by change: default / descending / ascending',
+      'watch.sort': 'Sort',
+      'watch.sortDefault': 'Default order',
+      'watch.sortDesc': 'Change ↓',
+      'watch.sortAsc': 'Change ↑',
+      'watch.sync': 'Sync',
+      'watch.syncing': 'Syncing…',
+      'watch.syncNever': 'Not synced',
+      'watch.synced': 'Synced {time}',
+      'watch.syncFailed': 'Sync failed',
+      'watch.syncTitle': 'Sync the remote stock-picker watchlist into this group (removed remotely → removed here; manually added rows are kept)',
+      'watch.groupRemoteTitle': 'Remotely synced group',
       'tabs.aria': 'Limit-up ladder',
       'col.name': 'Name / code',
       'col.price': 'Price',
@@ -780,6 +837,10 @@ window.__ModuleLoader__.load({
       const [themeFilter, setThemeFilter] = React.useState(undefined)
       const [themeQuery, setThemeQuery] = React.useState('')
       const [watch, setWatch] = React.useState(readWatchlist)
+      const [groups, setGroups] = React.useState(readWatchGroups)
+      const [activeGroup, setActiveGroup] = React.useState(readStoredActiveGroup)
+      const [watchSort, setWatchSort] = React.useState(readStoredWatchSort)
+      const [syncState, setSyncState] = React.useState({ status: 'idle' })
       const [watchQuotes, setWatchQuotes] = React.useState({})
       const [watchQuery, setWatchQuery] = React.useState('')
       const [watchResults, setWatchResults] = React.useState([])
@@ -793,6 +854,9 @@ window.__ModuleLoader__.load({
       const hoverTimer = React.useRef(0)
       const failures = React.useRef(0)
       const panelRef = React.useRef(null)
+      const syncInflight = React.useRef(false)
+      const groupsRef = React.useRef(groups)
+      groupsRef.current = groups
       const autoSec = ladder?.autoRefreshSec ?? 3
       const marketOpen = ladder?.marketOpen === true
 
@@ -840,6 +904,77 @@ window.__ModuleLoader__.load({
         syncPinnedEntry(watch)
       }, [watch])
 
+      React.useEffect(() => { storeWatchGroups(groups) }, [groups])
+      React.useEffect(() => { storeActiveGroup(activeGroup) }, [activeGroup])
+      React.useEffect(() => { storeWatchSort(watchSort) }, [watchSort])
+      React.useEffect(() => {
+        if (!groups.some((group) => group.id === activeGroup)) setActiveGroup(DEFAULT_GROUP_ID)
+      }, [groups, activeGroup])
+      React.useEffect(() => {
+        const ids = new Set(groups.map((group) => group.id))
+        setWatch((current) => {
+          const next = current.filter((entry) => ids.has(entry.group))
+          return next.length === current.length ? current : next
+        })
+      }, [groups])
+
+      /**
+       * Pull the remote picker watchlist into the synced group: remote-sourced
+       * rows mirror the remote list, rows added by hand in that group stay.
+       */
+      async function syncRemoteWatchlist(groupId) {
+        if (groupsRef.current.find((group) => group.id === groupId)?.source !== 'remote') return
+        if (syncInflight.current) return
+        syncInflight.current = true
+        setSyncState({ status: 'syncing' })
+        try {
+          const result = await post('watch-source', {})
+          if (result?.ok !== true || !Array.isArray(result.items)) throw new Error('watch-source')
+          if (!groupsRef.current.some((group) => group.id === groupId)) return
+          const incoming = []
+          const seen = new Set()
+          for (const item of result.items) {
+            const code = String(item?.code ?? '')
+            const secid = String(item?.secid ?? '')
+            if (!/^\d{6}$/.test(code) || !/^\d\.\d{6}$/.test(secid) || secid.slice(2) !== code || seen.has(secid)) continue
+            seen.add(secid)
+            incoming.push({
+              code,
+              name: typeof item?.name === 'string' ? item.name : '',
+              secid,
+              kind: (item?.kind === 'index' || item?.kind === 'stock' || item?.kind === 'fund') ? item.kind : kindFromSecid(secid),
+              group: groupId,
+              source: 'remote',
+            })
+          }
+          setWatch((current) => {
+            const manual = current.filter((entry) => !(entry.group === groupId && entry.source === 'remote'))
+            const manualInGroup = new Set(manual.filter((entry) => entry.group === groupId).map((entry) => entry.secid))
+            return [...incoming.filter((entry) => !manualInGroup.has(entry.secid)), ...manual]
+          })
+          const at = Date.now()
+          setGroups((current) => current.map((group) => (group.id === groupId ? { ...group, syncedAt: at } : group)))
+          setSyncState({ status: 'ok', at })
+        } catch {
+          setSyncState({ status: 'error' })
+        } finally {
+          syncInflight.current = false
+        }
+      }
+
+      // First run fills the remote group even before the 自选 tab is opened, so
+      // N already carries the remote stocks; afterwards a stale remote group is
+      // refreshed when the 自选 tab is shown (or via its 同步 button).
+      React.useEffect(() => {
+        const remote = groups.find((group) => group.source === 'remote')
+        if (remote === undefined) return
+        if (typeof remote.syncedAt !== 'number') {
+          void syncRemoteWatchlist(remote.id)
+        } else if (tab === 'watch' && Date.now() - remote.syncedAt > WATCH_SYNC_STALE_MS) {
+          void syncRemoteWatchlist(remote.id)
+        }
+      }, [tab, activeGroup])
+
       React.useEffect(() => {
         if (tab !== 'watch') {
           setWatchResults([])
@@ -855,7 +990,7 @@ window.__ModuleLoader__.load({
           try {
             const result = await post('search', { query })
             if (cancelled || result?.ok !== true) return
-            setWatchResults((result.results ?? []).filter((item) => !watch.some((entry) => entry.secid === item.secid)))
+            setWatchResults((result.results ?? []).filter((item) => !watch.some((entry) => entry.group === activeGroup && entry.secid === item.secid)))
           } catch {
             if (!cancelled) setWatchResults([])
           }
@@ -864,7 +999,7 @@ window.__ModuleLoader__.load({
           cancelled = true
           window.clearTimeout(timer)
         }
-      }, [tab, watch, watchQuery])
+      }, [tab, watch, watchQuery, activeGroup])
 
       React.useEffect(() => {
         if (tab !== 'watch' || watch.length === 0) {
@@ -1043,15 +1178,49 @@ window.__ModuleLoader__.load({
         if (secid.slice(2) !== code) return
         // The Host classifies search results; a direct code add is classified locally.
         const kind = (item?.kind === 'index' || item?.kind === 'stock' || item?.kind === 'fund') ? item.kind : kindFromSecid(secid)
-        setWatch((current) => (current.some((entry) => entry.secid === secid)
+        // One stock can sit in several groups; only the active group is deduped.
+        setWatch((current) => (current.some((entry) => entry.group === activeGroup && entry.secid === secid)
           ? current
-          : [...current, { code, name, secid, kind }]))
+          : [...current, { code, name, secid, kind, group: activeGroup }]))
         setWatchQuery('')
         setWatchResults([])
         setWatchNotice(undefined)
       }
       function removeWatch(secid) {
-        setWatch((current) => current.filter((entry) => entry.secid !== secid))
+        setWatch((current) => current.filter((entry) => !(entry.group === activeGroup && entry.secid === secid)))
+      }
+      /** Create a custom group and switch to it; false on invalid/duplicate name. */
+      function createGroup(rawName) {
+        const name = cleanWatchGroupName(rawName)
+        if (name === '' || groups.length >= MAX_WATCH_GROUPS) return false
+        if (groups.some((group) => group.name.toLowerCase() === name.toLowerCase())) return false
+        let id
+        do {
+          id = `g${Date.now().toString(36)}${Math.floor(Math.random() * 46656).toString(36)}`
+        } while (groups.some((group) => group.id === id))
+        setGroups((current) => [...current, { id, name }])
+        setActiveGroup(id)
+        return true
+      }
+      function renameGroup(id, rawName) {
+        const name = cleanWatchGroupName(rawName)
+        if (name === '') return false
+        const target = groups.find((group) => group.id === id)
+        if (target === undefined || target.builtin === true) return false
+        if (groups.some((group) => group.id !== id && group.name.toLowerCase() === name.toLowerCase())) return false
+        setGroups((current) => current.map((group) => (group.id === id ? { ...group, name } : group)))
+        return true
+      }
+      function deleteGroup(id) {
+        const target = groups.find((group) => group.id === id)
+        if (target === undefined || target.builtin === true) return
+        setGroups((current) => current.filter((group) => group.id !== id))
+        setWatch((current) => current.filter((entry) => entry.group !== id))
+        setActiveGroup((current) => (current === id ? DEFAULT_GROUP_ID : current))
+        setSyncState({ status: 'idle' })
+      }
+      function cycleWatchSort() {
+        setWatchSort((current) => (current === 'default' ? 'pct-desc' : current === 'pct-desc' ? 'pct-asc' : 'default'))
       }
       /** Pin / unpin one watchlist entry; the pin survives in storage. */
       function togglePin(entry) {
@@ -1086,7 +1255,7 @@ window.__ModuleLoader__.load({
             // Keep the suggestions already loaded.
           }
         }
-        candidates = candidates.filter((item) => !watch.some((entry) => entry.secid === item.secid))
+        candidates = candidates.filter((item) => !watch.some((entry) => entry.group === activeGroup && entry.secid === item.secid))
         if (bareCode) {
           const exact = candidates.filter((item) => item.code === query)
           if (exact.length > 1) {
@@ -1133,6 +1302,10 @@ window.__ModuleLoader__.load({
         query: watchQuery,
         results: watchResults,
         notice: watchNotice,
+        groups,
+        activeGroup,
+        watchSort,
+        syncState,
         onQuery: (value) => { setWatchQuery(value); setWatchNotice(undefined) },
         onAdd: addWatch,
         onRemove: removeWatch,
@@ -1140,6 +1313,18 @@ window.__ModuleLoader__.load({
         onSubmit: submitWatchQuery,
         onHover: onWatchHover,
         onLeave: onRowLeave,
+        onSelectGroup: (id) => {
+          if (id === activeGroup || !groups.some((group) => group.id === id)) return
+          setActiveGroup(id)
+          setWatchQuery('')
+          setWatchResults([])
+          setWatchNotice(undefined)
+        },
+        onCreateGroup: createGroup,
+        onRenameGroup: renameGroup,
+        onDeleteGroup: deleteGroup,
+        onCycleSort: cycleWatchSort,
+        onSync: () => { void syncRemoteWatchlist(activeGroup) },
       })
 
       const limitDownView = h(LimitDownView, {
@@ -1370,18 +1555,117 @@ window.__ModuleLoader__.load({
         }))
     }
 
-    /** Self-maintained watchlist tab; entries are keyed by secid. */
-    function WatchView({ t, watch, quotes, pinned, today, query, results, notice, onQuery, onAdd, onRemove, onTogglePin, onSubmit, onHover, onLeave }) {
+    /** Self-maintained watchlist tab: custom groups, per-group change sort, remote sync. */
+    function WatchView({
+      t, watch, quotes, pinned, today, query, results, notice,
+      groups, activeGroup, watchSort, syncState,
+      onQuery, onAdd, onRemove, onTogglePin, onSubmit, onHover, onLeave,
+      onSelectGroup, onCreateGroup, onRenameGroup, onDeleteGroup, onCycleSort, onSync,
+    }) {
+      const [editing, setEditing] = React.useState(undefined)
+      const [groupError, setGroupError] = React.useState('')
+      const active = groups.find((group) => group.id === activeGroup) ?? groups[0]
+      const groupEntries = watch.filter((entry) => entry.group === activeGroup)
       // Entries are identified by secid: `000001` is both 平安银行 and 上证指数.
-      const pinnedEntry = pinned === undefined ? undefined : watch.find((entry) => entry.secid === pinned)
-      const ordered = pinnedEntry === undefined
-        ? watch
-        : [pinnedEntry, ...watch.filter((entry) => entry.secid !== pinned)]
+      const ordered = orderWatchEntries(groupEntries, quotes, pinned, watchSort)
+      const counts = {}
+      for (const entry of watch) counts[entry.group] = (counts[entry.group] ?? 0) + 1
+      const sortLabel = watchSort === 'pct-desc'
+        ? tx(t, 'watch.sortDesc')
+        : watchSort === 'pct-asc'
+          ? tx(t, 'watch.sortAsc')
+          : tx(t, 'watch.sortDefault')
+      const syncing = syncState?.status === 'syncing'
+      const syncLabel = syncing
+        ? tx(t, 'watch.syncing')
+        : syncState?.status === 'error'
+          ? tx(t, 'watch.syncFailed')
+          : typeof active?.syncedAt === 'number'
+            ? tx(t, 'watch.synced', { time: clockText(active.syncedAt) })
+            : tx(t, 'watch.syncNever')
+      const beginEdit = (next) => { setGroupError(''); setEditing(next) }
+      const cancelEdit = () => { setGroupError(''); setEditing(undefined) }
+      const submitEdit = () => {
+        if (editing === undefined) return
+        const ok = editing.mode === 'create'
+          ? onCreateGroup(editing.value)
+          : onRenameGroup(editing.id, editing.value)
+        if (ok === false) {
+          setGroupError('watch.groupInvalid')
+          return
+        }
+        setGroupError('')
+        setEditing(undefined)
+      }
+      const editInput = (next) => h('input', {
+        className: 'dsh-zt-watch__group-input',
+        value: editing.value,
+        placeholder: tx(t, 'watch.groupNamePh'),
+        'aria-label': tx(t, 'watch.groupNamePh'),
+        onChange: (event) => setEditing(next(event.target.value)),
+        onKeyDown: (event) => {
+          if (event.key === 'Enter') {
+            event.preventDefault()
+            submitEdit()
+          } else if (event.key === 'Escape') {
+            event.stopPropagation()
+            cancelEdit()
+          }
+        },
+      })
       return h('div', {
         className: 'dsh-zt-watch',
         onMouseOver: onHover,
         onMouseLeave: onLeave,
       },
+        h('div', { className: 'dsh-zt-watch__groups', role: 'tablist', 'aria-label': tx(t, 'watch.groupsAria') },
+          h('div', { className: 'dsh-zt-watch__group-chips' },
+            groups.map((group) => h('button', {
+              key: group.id,
+              type: 'button',
+              role: 'tab',
+              'aria-selected': group.id === activeGroup,
+              'data-group': group.id,
+              className: `dsh-zt-watch__group-chip${group.id === activeGroup ? ' is-active' : ''}${group.source === 'remote' ? ' is-remote' : ''}`,
+              title: group.source === 'remote' ? tx(t, 'watch.groupRemoteTitle') : undefined,
+              onClick: () => onSelectGroup(group.id),
+            },
+            h('span', { className: 'dsh-zt-watch__group-name' }, group.builtin ? tx(t, 'watch.groupDefault') : group.name),
+            h('b', { className: 'dsh-zt-watch__group-count num' }, String(counts[group.id] ?? 0)))),
+            editing?.mode === 'create'
+              ? h('span', { className: 'dsh-zt-watch__group-edit' },
+                editInput((value) => ({ mode: 'create', value })),
+                h('button', { type: 'button', className: 'dsh-zt-watch__button dsh-zt-watch__group-ok', onClick: submitEdit }, tx(t, 'watch.groupCreate')),
+                h('button', { type: 'button', className: 'dsh-zt-watch__group-action', onClick: cancelEdit }, tx(t, 'watch.groupCancel')))
+              : h('button', {
+                type: 'button',
+                className: 'dsh-zt-watch__group-add',
+                disabled: groups.length >= MAX_WATCH_GROUPS,
+                title: groups.length >= MAX_WATCH_GROUPS ? tx(t, 'watch.groupMax', { n: MAX_WATCH_GROUPS }) : undefined,
+                onClick: () => beginEdit({ mode: 'create', value: '' }),
+              }, tx(t, 'watch.groupNew')),
+            active?.builtin !== true && editing?.mode !== 'rename'
+              ? h('button', { type: 'button', className: 'dsh-zt-watch__group-action', onClick: () => beginEdit({ mode: 'rename', id: activeGroup, value: active?.name ?? '' }) }, tx(t, 'watch.groupRename'))
+              : null,
+            active?.builtin !== true && editing?.mode !== 'rename'
+              ? h('button', { type: 'button', className: 'dsh-zt-watch__group-action is-danger', onClick: () => { onDeleteGroup(activeGroup); cancelEdit() } }, tx(t, 'watch.groupDelete'))
+              : null),
+          editing?.mode === 'rename'
+            ? h('div', { className: 'dsh-zt-watch__group-edit is-rename' },
+              editInput((value) => ({ mode: 'rename', id: editing.id, value })),
+              h('button', { type: 'button', className: 'dsh-zt-watch__button dsh-zt-watch__group-ok', onClick: submitEdit }, tx(t, 'watch.groupSave')),
+              h('button', { type: 'button', className: 'dsh-zt-watch__group-action', onClick: cancelEdit }, tx(t, 'watch.groupCancel')))
+            : null,
+          groupError !== '' ? h('div', { className: 'dsh-zt-watch__group-error' }, tx(t, groupError)) : null,
+          h('div', { className: 'dsh-zt-watch__group-tools' },
+            active?.source === 'remote'
+              ? h('span', { className: 'dsh-zt-watch__sync', title: tx(t, 'watch.syncTitle') },
+                h('span', { className: 'dsh-zt-watch__sync-state num' }, syncLabel),
+                h('button', { type: 'button', className: 'dsh-zt-watch__group-action is-sync', disabled: syncing, onClick: () => onSync(activeGroup) }, tx(t, 'watch.sync')))
+              : null,
+            h('button', { type: 'button', className: 'dsh-zt-watch__sort', title: tx(t, 'watch.sortTitle'), 'aria-label': tx(t, 'watch.sortTitle'), onClick: onCycleSort },
+              h('span', null, tx(t, 'watch.sort')),
+              h('b', null, sortLabel)))),
         h('div', { className: 'dsh-zt-watch__add' },
           h('input', {
             className: 'dsh-zt-watch__input',
@@ -1417,9 +1701,9 @@ window.__ModuleLoader__.load({
               item.kind === 'fund' ? h('span', { className: 'dsh-zt-watch__tag is-fund' }, tx(t, 'watch.fund')) : null),
             h('span', { className: 'dsh-zt-watch__suggestion-code num' }, item.secid))))
           : null,
-        watch.length > 0 ? h('div', { className: 'dsh-zt-watch__hint' }, tx(t, 'watch.hint')) : null,
-        watch.length === 0
-          ? h('div', { className: 'dsh-zt-emptyfilter' }, tx(t, 'watch.empty'))
+        groupEntries.length > 0 ? h('div', { className: 'dsh-zt-watch__hint' }, tx(t, 'watch.hint')) : null,
+        groupEntries.length === 0
+          ? h('div', { className: 'dsh-zt-emptyfilter' }, tx(t, watch.length === 0 ? 'watch.empty' : 'watch.emptyGroup'))
           : h('div', { className: 'dsh-zt-watch__table' },
             h('div', { className: 'dsh-zt-watch__row dsh-zt-watch__head' },
               h('span', null, tx(t, 'watch.stock')),
@@ -2665,7 +2949,128 @@ window.__ModuleLoader__.load({
       return 'stock'
     }
 
-    /** Stored watchlist; entries are identified by secid, older rows are migrated. */
+    /** Fresh default groups: the builtin 自选 plus the remote-synced N group. */
+    function defaultWatchGroups() {
+      return [
+        { id: DEFAULT_GROUP_ID, name: '自选', builtin: true },
+        { id: REMOTE_GROUP_ID, name: 'N', source: 'remote' },
+      ]
+    }
+    /** Trim and bound a user-entered group name. */
+    function cleanWatchGroupName(value) {
+      return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, 16)
+    }
+    /**
+     * Validate stored groups. The builtin group always exists and stays first;
+     * an explicitly stored list is respected, so a deleted N group is not
+     * recreated. Pure: exported for tests.
+     */
+    function normalizeWatchGroups(value) {
+      const list = []
+      const seen = new Set()
+      for (const raw of Array.isArray(value) ? value : []) {
+        const id = typeof raw?.id === 'string' ? raw.id : ''
+        if (!/^[a-z0-9_-]{1,24}$/.test(id) || seen.has(id)) continue
+        if (id === DEFAULT_GROUP_ID) {
+          seen.add(id)
+          list.push({ id, name: '自选', builtin: true })
+          continue
+        }
+        const name = cleanWatchGroupName(raw?.name)
+        if (name === '') continue
+        seen.add(id)
+        const group = { id, name }
+        if (raw?.source === 'remote') {
+          group.source = 'remote'
+          if (typeof raw?.syncedAt === 'number' && Number.isFinite(raw.syncedAt) && raw.syncedAt > 0) group.syncedAt = raw.syncedAt
+        }
+        list.push(group)
+      }
+      const builtin = list.find((group) => group.id === DEFAULT_GROUP_ID)
+      if (builtin === undefined) list.unshift({ id: DEFAULT_GROUP_ID, name: '自选', builtin: true })
+      else if (list[0] !== builtin) {
+        list.splice(list.indexOf(builtin), 1)
+        list.unshift(builtin)
+      }
+      // Dedupe names case-insensitively so the chips stay distinguishable.
+      const names = new Set()
+      const unique = []
+      for (const group of list) {
+        const key = group.name.toLowerCase()
+        if (names.has(key)) continue
+        names.add(key)
+        unique.push(group)
+        if (unique.length >= MAX_WATCH_GROUPS) break
+      }
+      return unique
+    }
+    function readWatchGroups() {
+      try {
+        const raw = window.localStorage?.getItem(WATCH_GROUPS_KEY)
+        if (raw === null || raw === undefined) return defaultWatchGroups()
+        return normalizeWatchGroups(JSON.parse(raw))
+      } catch {
+        return defaultWatchGroups()
+      }
+    }
+    function storeWatchGroups(groups) {
+      try { window.localStorage?.setItem(WATCH_GROUPS_KEY, JSON.stringify(groups)) } catch { /* storage is optional */ }
+    }
+    function readStoredActiveGroup() {
+      try {
+        const stored = window.localStorage?.getItem(WATCH_GROUP_KEY)
+        return typeof stored === 'string' && stored !== '' ? stored : DEFAULT_GROUP_ID
+      } catch {
+        return DEFAULT_GROUP_ID
+      }
+    }
+    function storeActiveGroup(id) {
+      try { window.localStorage?.setItem(WATCH_GROUP_KEY, id) } catch { /* storage is optional */ }
+    }
+    /** Sort inside a watchlist group: manual order, or by change desc / asc. */
+    function readStoredWatchSort() {
+      try {
+        const stored = window.localStorage?.getItem(WATCH_SORT_KEY)
+        return stored === 'pct-desc' || stored === 'pct-asc' ? stored : 'default'
+      } catch {
+        return 'default'
+      }
+    }
+    function storeWatchSort(value) {
+      try { window.localStorage?.setItem(WATCH_SORT_KEY, value) } catch { /* storage is optional */ }
+    }
+    /** `HH:MM` in local time for a sync timestamp. */
+    function clockText(at) {
+      const date = new Date(at)
+      return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+    }
+
+    /**
+     * Visible rows of one group: the pinned entry stays first, the rest follow
+     * the group's sort (`pct-desc` / `pct-asc` by live change; entries without
+     * a quote always sink to the bottom). Pure: exported for tests.
+     */
+    function orderWatchEntries(entries, quotes, pinned, sort) {
+      const list = Array.isArray(entries) ? entries : []
+      const pinnedEntry = pinned === undefined ? undefined : list.find((entry) => entry.secid === pinned)
+      const rest = pinnedEntry === undefined ? [...list] : list.filter((entry) => entry !== pinnedEntry)
+      if (sort === 'pct-desc' || sort === 'pct-asc') {
+        const sign = sort === 'pct-desc' ? -1 : 1
+        rest.sort((a, b) => {
+          const pa = quotes?.[a.secid]?.pct
+          const pb = quotes?.[b.secid]?.pct
+          const ha = typeof pa === 'number' && Number.isFinite(pa)
+          const hb = typeof pb === 'number' && Number.isFinite(pb)
+          if (!ha && !hb) return 0
+          if (!ha) return 1
+          if (!hb) return -1
+          return (pa - pb) * sign
+        })
+      }
+      return pinnedEntry === undefined ? rest : [pinnedEntry, ...rest]
+    }
+
+    /** Stored watchlist entries across groups; older rows migrate into the builtin group. */
     function readWatchlist() {
       try {
         const raw = window.localStorage?.getItem(WATCH_KEY)
@@ -2679,15 +3084,20 @@ window.__ModuleLoader__.load({
           const secid = typeof item?.secid === 'string' && /^\d\.\d{6}$/.test(item.secid) && item.secid.slice(2) === code
             ? item.secid
             : secidForCode(code)
-          if (seen.has(secid)) continue
-          seen.add(secid)
-          list.push({
+          const group = typeof item?.group === 'string' && /^[a-z0-9_-]{1,24}$/.test(item.group) ? item.group : DEFAULT_GROUP_ID
+          const key = `${group}\u0000${secid}`
+          if (seen.has(key)) continue
+          seen.add(key)
+          const entry = {
             code,
             name: typeof item?.name === 'string' ? item.name : '',
             secid,
             kind: (item?.kind === 'index' || item?.kind === 'stock' || item?.kind === 'fund') ? item.kind : kindFromSecid(secid),
-          })
-          if (list.length >= 80) break
+            group,
+          }
+          if (item?.source === 'remote') entry.source = 'remote'
+          list.push(entry)
+          if (list.length >= MAX_WATCH_ROWS) break
         }
         return list
       } catch {
@@ -2896,6 +3306,59 @@ window.__ModuleLoader__.load({
 .dsh-zt-emptyfilter { padding: 28px 14px; text-align: center; color: var(--dsw-alias-label-secondary, #6b7280); font-size: 11.5px; }
 
 .dsh-zt-watch { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 10px 14px 0; }
+.dsh-zt-watch__groups { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.dsh-zt-watch__group-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.dsh-zt-watch__group-chip {
+  display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px;
+  border: 1px solid var(--dsw-alias-border-l2, #d4d8df); border-radius: 7px;
+  background: transparent; color: var(--dsw-alias-label-primary, #1d2129);
+  font: inherit; font-size: 11px; cursor: pointer; white-space: nowrap;
+}
+.dsh-zt-watch__group-chip:hover { background: var(--dsw-alias-bg-layer-2, #eef0f4); }
+.dsh-zt-watch__group-chip.is-active {
+  color: var(--dsw-alias-brand-primary, #4d6bfe);
+  border-color: var(--dsw-alias-brand-primary, #4d6bfe);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary, #4d6bfe) 10%, transparent);
+  font-weight: 600;
+}
+.dsh-zt-watch__group-chip.is-remote::before {
+  content: ''; width: 5px; height: 5px; border-radius: 50%; flex: none;
+  background: var(--dsw-alias-state-success-primary, #0d9f74);
+}
+.dsh-zt-watch__group-count { font-weight: 500; font-size: 10px; color: var(--dsw-alias-label-secondary, #6b7280); font-variant-numeric: tabular-nums; }
+.dsh-zt-watch__group-chip.is-active .dsh-zt-watch__group-count { color: inherit; }
+.dsh-zt-watch__group-edit { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.dsh-zt-watch__group-edit.is-rename { flex: 1 1 100%; }
+.dsh-zt-watch__group-input {
+  height: 26px; width: 150px; padding: 0 8px; outline: none; box-sizing: border-box;
+  border: 1px solid var(--dsw-alias-border-l2, #d4d8df); border-radius: 6px;
+  background: var(--dsw-alias-bg-layer-1, #fff); color: var(--dsw-alias-label-primary, #1d2129);
+  font: inherit; font-size: 11px;
+}
+.dsh-zt-watch__group-input:focus { border-color: var(--dsw-alias-brand-primary, #4d6bfe); }
+.dsh-zt-watch__button.dsh-zt-watch__group-ok { height: 26px; padding: 0 10px; font-size: 11px; }
+.dsh-zt-watch__group-add, .dsh-zt-watch__group-action {
+  height: 26px; padding: 0 8px; flex: none; border: 1px dashed var(--dsw-alias-border-l2, #d4d8df); border-radius: 7px;
+  background: transparent; color: var(--dsw-alias-label-secondary, #6b7280);
+  font: inherit; font-size: 10.5px; cursor: pointer; white-space: nowrap;
+}
+.dsh-zt-watch__group-add:hover, .dsh-zt-watch__group-action:hover { color: var(--dsw-alias-label-primary, #1d2129); background: var(--dsw-alias-bg-layer-2, #eef0f4); }
+.dsh-zt-watch__group-add[disabled], .dsh-zt-watch__group-action[disabled] { opacity: .5; cursor: default; }
+.dsh-zt-watch__group-action { border-style: solid; border-color: transparent; }
+.dsh-zt-watch__group-action.is-danger:hover { color: var(--dsw-alias-state-error-primary, #e5484d); background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #e5484d) 10%, transparent); }
+.dsh-zt-watch__group-action.is-sync { border: 1px solid var(--dsw-alias-border-l2, #d4d8df); color: var(--dsw-alias-brand-primary, #4d6bfe); }
+.dsh-zt-watch__group-error { flex: 0 1 auto; font-size: 10.5px; color: var(--dsw-alias-state-warn-primary, #d97706); }
+.dsh-zt-watch__group-tools { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; flex: none; }
+.dsh-zt-watch__sync { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--dsw-alias-label-secondary, #6b7280); white-space: nowrap; }
+.dsh-zt-watch__sync-state { font-variant-numeric: tabular-nums; }
+.dsh-zt-watch__sort {
+  display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 9px; flex: none;
+  border: 1px solid var(--dsw-alias-border-l2, #d4d8df); border-radius: 7px;
+  background: transparent; color: var(--dsw-alias-label-secondary, #6b7280);
+  font: inherit; font-size: 10.5px; cursor: pointer; white-space: nowrap;
+}
+.dsh-zt-watch__sort:hover { color: var(--dsw-alias-label-primary, #1d2129); background: var(--dsw-alias-bg-layer-2, #eef0f4); }
+.dsh-zt-watch__sort b { font-weight: 600; color: var(--dsw-alias-label-primary, #1d2129); }
 .dsh-zt-watch__add { display: flex; gap: 8px; flex: none; }
 .dsh-zt-watch__input {
   flex: 1; height: 30px; padding: 0 10px; outline: none;
@@ -3320,7 +3783,10 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'locale'],
       // Pure helpers exposed for the Host-side client tests (loaded without a page).
-      __test: { emaOf, macdOf, macdText, chartSvg, kindFromSecid, secidForCode, priceTextOf, changePctOf, capText, rowsHtml },
+      __test: {
+        emaOf, macdOf, macdText, chartSvg, kindFromSecid, secidForCode, priceTextOf, changePctOf, capText, rowsHtml,
+        orderWatchEntries, normalizeWatchGroups, defaultWatchGroups, cleanWatchGroupName,
+      },
       apply(ctx) {
         ctx.effect(() => {
           const style = document.createElement('style')

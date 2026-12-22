@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { assembleLadder, breadthOf, clampAverage, formatYmd, isAuctionSeal, limitPriceOf, limitRatioOf, marketBreadthOf, marketStatusOf, marketSymbol, mergeLimitDownSnapshot, mergeRecentReasons, normalizeDailyKlines, normalizeTencentDaily, parseTencentMinute, platesOfReason, quotesBySecid, resolveConfig, searchResultsOf, securityKind, shortTime, sortTabRows, sprintBoardLabel, uniquePoolRows, __internal } from '../index.js'
+import { assembleLadder, breadthOf, clampAverage, formatYmd, isAuctionSeal, limitPriceOf, limitRatioOf, marketBreadthOf, marketStatusOf, marketSymbol, mergeLimitDownSnapshot, mergeRecentReasons, normalizeDailyKlines, normalizeTencentDaily, parseTencentMinute, parseWatchSource, platesOfReason, quotesBySecid, resolveConfig, searchResultsOf, securityKind, shortTime, sortTabRows, sprintBoardLabel, uniquePoolRows, __internal } from '../index.js'
 
 const settings = resolveConfig({ autoRefreshSec: 3 })
 
@@ -48,6 +48,41 @@ test('resolveConfig clamps invalid values and normalizes tabs', () => {
   assert.equal(merged.maxReasonLength, 160)
   assert.equal(merged.includeBJ, true)
   assert.deepEqual(__internal.DEFAULTS.tabs.length, 7)
+  // Remote watchlist source: default LAN service, configurable, invalid falls back.
+  assert.equal(merged.watchSourceUrl, 'http://192.168.31.3:8090/api/watchlist')
+  assert.equal(resolveConfig({ watchSourceUrl: ' http://10.0.0.2:9000/api/watchlist ' }).watchSourceUrl, 'http://10.0.0.2:9000/api/watchlist')
+  assert.equal(resolveConfig({ watchSourceUrl: 'javascript:alert(1)' }).watchSourceUrl, 'http://192.168.31.3:8090/api/watchlist')
+})
+
+test('parseWatchSource maps exchange-prefixed remote codes to watchlist entries', () => {
+  const list = parseWatchSource({
+    items: [
+      { code: 'sz002889', name: '东方嘉盛' },
+      { code: 'sh600185', name: '珠免集团' },
+      { code: 'bj430047', name: '诺思兰德' },
+      { code: '600171', name: '上海贝岭' },
+      { code: '000799', name: '酒鬼酒' },
+      { code: 'sh510300', name: '沪深300ETF' },
+      { code: 'SZ002889', name: '东方嘉盛(重复)' },
+      { code: 'hk00700', name: '腾讯控股' },
+      { code: '12345', name: '无效' },
+      null,
+    ],
+  })
+  assert.deepEqual(list, [
+    { code: '002889', name: '东方嘉盛', secid: '0.002889', kind: 'stock' },
+    { code: '600185', name: '珠免集团', secid: '1.600185', kind: 'stock' },
+    { code: '430047', name: '诺思兰德', secid: '0.430047', kind: 'stock' },
+    { code: '600171', name: '上海贝岭', secid: '1.600171', kind: 'stock' },
+    { code: '000799', name: '酒鬼酒', secid: '0.000799', kind: 'stock' },
+    { code: '510300', name: '沪深300ETF', secid: '1.510300', kind: 'fund' },
+  ])
+  assert.deepEqual(parseWatchSource(null), [])
+  assert.deepEqual(parseWatchSource({ items: 'nope' }), [])
+  // An index code shared with a stock still maps by its exchange prefix.
+  assert.deepEqual(parseWatchSource({ items: [{ code: 'sh000001', name: '上证指数' }] }), [
+    { code: '000001', name: '上证指数', secid: '1.000001', kind: 'index' },
+  ])
 })
 
 test('assembleLadder maps yesterday candidates to today promotion states', () => {
