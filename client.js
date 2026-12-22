@@ -36,6 +36,9 @@ window.__ModuleLoader__.load({
     const MAX_WATCH_ROWS = 300
     /** How long a remote-group sync stays fresh before switching to it refetches. */
     const WATCH_SYNC_STALE_MS = 60000
+    /** Remote picker watchlist (选股管理系统); mirrors the Host default `watchSourceUrl`. */
+    const REMOTE_WATCHLIST_URL = 'http://192.168.31.3:8090/api/watchlist'
+    const REMOTE_SYNC_TIMEOUT_MS = 8000
     const WATCH_REFRESH_MS = 3000
     const PIN_KEY = `${PACKAGE}:pinned`
     /** Pinned quote cadence in the header trigger: live during the session, slow otherwise. */
@@ -135,6 +138,7 @@ window.__ModuleLoader__.load({
       'watch.syncNever': '未同步',
       'watch.synced': '已同步 {time}',
       'watch.syncFailed': '同步失败',
+      'watch.syncNeedRestart': '同步失败 · 请重启 DSH',
       'watch.syncTitle': '从远程选股系统的自选列表同步到该分组（远端删除的会移除，手动加入的保留）',
       'watch.groupRemoteTitle': '远程同步分组',
       'tabs.aria': '连板梯队',
@@ -319,6 +323,7 @@ window.__ModuleLoader__.load({
       'watch.syncNever': 'Not synced',
       'watch.synced': 'Synced {time}',
       'watch.syncFailed': 'Sync failed',
+      'watch.syncNeedRestart': 'Sync failed · restart DSH',
       'watch.syncTitle': 'Sync the remote stock-picker watchlist into this group (removed remotely → removed here; manually added rows are kept)',
       'watch.groupRemoteTitle': 'Remotely synced group',
       'tabs.aria': 'Limit-up ladder',
@@ -482,7 +487,7 @@ window.__ModuleLoader__.load({
       } catch (error) {
         throw Object.assign(new Error('network'), { code: 'network', cause: error })
       }
-      if (response.status === 404) throw Object.assign(new Error('routes-missing'), { code: 'routes-missing' })
+      if (response.status === 404 || response.status === 405) throw Object.assign(new Error('routes-missing'), { code: 'routes-missing' })
       if (!response.ok) throw Object.assign(new Error(`http-${response.status}`), { code: 'http' })
       try {
         return await response.json()
@@ -928,7 +933,7 @@ window.__ModuleLoader__.load({
         syncInflight.current = true
         setSyncState({ status: 'syncing' })
         try {
-          const result = await post('watch-source', {})
+          const result = await fetchRemoteWatchlist()
           if (result?.ok !== true || !Array.isArray(result.items)) throw new Error('watch-source')
           if (!groupsRef.current.some((group) => group.id === groupId)) return
           const incoming = []
@@ -955,8 +960,8 @@ window.__ModuleLoader__.load({
           const at = Date.now()
           setGroups((current) => current.map((group) => (group.id === groupId ? { ...group, syncedAt: at } : group)))
           setSyncState({ status: 'ok', at })
-        } catch {
-          setSyncState({ status: 'error' })
+        } catch (error) {
+          setSyncState({ status: 'error', reason: error?.code === 'routes-missing' ? 'restart' : 'failed' })
         } finally {
           syncInflight.current = false
         }
@@ -1579,7 +1584,7 @@ window.__ModuleLoader__.load({
       const syncLabel = syncing
         ? tx(t, 'watch.syncing')
         : syncState?.status === 'error'
-          ? tx(t, 'watch.syncFailed')
+          ? tx(t, syncState.reason === 'restart' ? 'watch.syncNeedRestart' : 'watch.syncFailed')
           : typeof active?.syncedAt === 'number'
             ? tx(t, 'watch.synced', { time: clockText(active.syncedAt) })
             : tx(t, 'watch.syncNever')
@@ -2949,6 +2954,82 @@ window.__ModuleLoader__.load({
       return 'stock'
     }
 
+    /**
+     * Map the remote picker watchlist payload (`{ items: [{ code: 'sh600185', name }] }`)
+     * to this plugin's watchlist entries. Mirrors the Host's `parseWatchSource`;
+     * used by the browser-direct fallback when the Host route is not loaded yet.
+     * Pure: exported for tests.
+     */
+    function parseRemoteWatchlist(payload) {
+      const items = Array.isArray(payload?.items) ? payload.items : []
+      const seen = new Set()
+      const list = []
+      for (const item of items) {
+        const raw = String(item?.code ?? '').trim().toLowerCase()
+        const prefixed = /^(sh|sz|bj)(\d{6})$/.exec(raw)
+        let code
+        let market
+        if (prefixed !== null) {
+          code = prefixed[2]
+          // Shanghai is market 1; Shenzhen and Beijing are both market 0.
+          market = prefixed[1] === 'sh' ? '1' : '0'
+        } else if (/^\d{6}$/.test(raw)) {
+          code = raw
+          market = /^[56]/.test(code) ? '1' : '0'
+        } else {
+          continue
+        }
+        const secid = `${market}.${code}`
+        if (seen.has(secid)) continue
+        seen.add(secid)
+        list.push({
+          code,
+          name: typeof item?.name === 'string' ? item.name : '',
+          secid,
+          kind: kindFromSecid(secid),
+        })
+        if (list.length >= MAX_WATCH_ROWS) break
+      }
+      return list
+    }
+
+    /**
+     * Remote watchlist via the Host proxy, falling back to a direct GET from the
+     * page. The picker API answers with `Access-Control-Allow-Origin: *`, so a
+     * refreshed page can still sync while an older Host (without the
+     * `watch-source` route) is running; that only needs a DSH restart for the
+     * proxy path itself.
+     */
+    async function fetchRemoteWatchlist() {
+      let hostError
+      try {
+        const result = await post('watch-source', {})
+        if (result?.ok === true && Array.isArray(result.items)) return result
+        hostError = Object.assign(new Error(result?.error ?? 'watch-source'), { code: 'host-sync' })
+      } catch (error) {
+        hostError = error
+      }
+      // No AbortController dependency: race the GET against a manual timeout.
+      let timer
+      try {
+        const response = await Promise.race([
+          fetch(REMOTE_WATCHLIST_URL, { method: 'GET', cache: 'no-store' }),
+          new Promise((resolvePromise, rejectPromise) => {
+            timer = window.setTimeout(() => rejectPromise(new Error('timeout')), REMOTE_SYNC_TIMEOUT_MS)
+          }),
+        ])
+        if (!response.ok) throw new Error(`http-${response.status}`)
+        const payload = await response.json()
+        if (!Array.isArray(payload?.items)) throw new Error('bad-source')
+        return { ok: true, items: parseRemoteWatchlist(payload), source: REMOTE_WATCHLIST_URL, fetchedAt: Date.now(), fallback: true }
+      } catch {
+        const missingRoute = hostError?.code === 'routes-missing' || hostError?.message === 'http-405'
+        throw missingRoute ? Object.assign(new Error('routes-missing'), { code: 'routes-missing' }) : hostError
+      } finally {
+        window.clearTimeout(timer)
+      }
+    }
+
     /** Fresh default groups: the builtin 自选 plus the remote-synced N group. */
     function defaultWatchGroups() {
       return [
@@ -3785,7 +3866,7 @@ window.__ModuleLoader__.load({
       // Pure helpers exposed for the Host-side client tests (loaded without a page).
       __test: {
         emaOf, macdOf, macdText, chartSvg, kindFromSecid, secidForCode, priceTextOf, changePctOf, capText, rowsHtml,
-        orderWatchEntries, normalizeWatchGroups, defaultWatchGroups, cleanWatchGroupName,
+        orderWatchEntries, normalizeWatchGroups, defaultWatchGroups, cleanWatchGroupName, parseRemoteWatchlist,
       },
       apply(ctx) {
         ctx.effect(() => {

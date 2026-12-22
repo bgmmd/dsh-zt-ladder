@@ -30,7 +30,7 @@ const ReactStub = {
   forwardRef: (fn) => fn,
 }
 const plugin = definition.factory((name) => (name === 'react' ? ReactStub : { createPortal: () => null }))
-const { emaOf, macdOf, macdText, chartSvg, kindFromSecid, secidForCode, priceTextOf, changePctOf, capText, rowsHtml, orderWatchEntries, normalizeWatchGroups, defaultWatchGroups, cleanWatchGroupName } = plugin.__test
+const { emaOf, macdOf, macdText, chartSvg, kindFromSecid, secidForCode, priceTextOf, changePctOf, capText, rowsHtml, orderWatchEntries, normalizeWatchGroups, defaultWatchGroups, cleanWatchGroupName, parseRemoteWatchlist } = plugin.__test
 
 const points = (closes) => closes.map((close, index) => {
   const minute = index + 570
@@ -251,4 +251,28 @@ test('orderWatchEntries sorts a group by change with the pinned entry first and 
   assert.deepEqual(ids(orderWatchEntries(entries, quotes, '0.000002', 'pct-desc')), ['000002', '600003', '600001', '000004'])
   assert.deepEqual(ids(orderWatchEntries(entries, quotes, '1.600003', 'pct-asc')), ['600003', '000002', '600001', '000004'])
   assert.deepEqual(orderWatchEntries(undefined, undefined, undefined, 'pct-desc'), [])
+})
+
+test('parseRemoteWatchlist mirrors the Host mapping for the direct fallback', () => {
+  const list = parseRemoteWatchlist({
+    items: [
+      { code: 'sh600185', name: '珠免集团' },
+      { code: 'sz002889', name: '东方嘉盛' },
+      { code: 'SZ002889', name: '东方嘉盛(重复)' },
+      { code: 'bj430047', name: '诺思兰德' },
+      { code: '600171', name: '上海贝岭' },
+      { code: 'sh510300', name: '沪深300ETF' },
+      { code: 'hk00700', name: '腾讯控股' },
+      null,
+    ],
+  })
+  assert.deepEqual(list, [
+    { code: '600185', name: '珠免集团', secid: '1.600185', kind: 'stock' },
+    { code: '002889', name: '东方嘉盛', secid: '0.002889', kind: 'stock' },
+    { code: '430047', name: '诺思兰德', secid: '0.430047', kind: 'stock' },
+    { code: '600171', name: '上海贝岭', secid: '1.600171', kind: 'stock' },
+    { code: '510300', name: '沪深300ETF', secid: '1.510300', kind: 'fund' },
+  ])
+  assert.deepEqual(parseRemoteWatchlist(null), [])
+  assert.deepEqual(parseRemoteWatchlist({ items: [{ code: 'sh000001', name: '上证指数' }] }), [{ code: '000001', name: '上证指数', secid: '1.000001', kind: 'index' }])
 })
