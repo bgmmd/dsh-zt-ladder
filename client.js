@@ -21,7 +21,7 @@ window.__ModuleLoader__.load({
     const PANEL_WIDTH = 1000
     const PANEL_HEIGHT = 660
     const FLOAT_WIDTH = 300
-    const FLOAT_HEIGHT = 350
+    const FLOAT_HEIGHT = 372
     const DAILY_FLOAT_WIDTH = 600
     const DAILY_FLOAT_HEIGHT = 460
     const DAILY_CHART_HEIGHT = 250
@@ -194,6 +194,11 @@ window.__ModuleLoader__.load({
       'float.daily': '日K',
       'float.dailyMeta': '前复权 · 近 {n} 日',
       'float.dailyHint': '拖动框选放大 · Ctrl+滚轮缩放 · 双击复位',
+      'float.pickHint': '按住拖动框选时段 · 统计区间成交量',
+      'pick.range': '已选 {from}–{to}',
+      'pick.minutes': '{n} 分钟',
+      'pick.volume': '区间成交量',
+      'pick.clear': '清除选区',
       'float.dailyRange': '近 {n} / 共 {total} 日',
       'float.dailyReset': '复位',
       'float.dailyLoading': '日K加载中…',
@@ -375,6 +380,11 @@ window.__ModuleLoader__.load({
       'float.daily': 'Daily',
       'float.dailyMeta': 'qfq · last {n} days',
       'float.dailyHint': 'Drag to zoom · Ctrl+wheel · dbl-click reset',
+      'float.pickHint': 'Drag to select minutes · sums volume',
+      'pick.range': 'Picked {from}–{to}',
+      'pick.minutes': '{n} min',
+      'pick.volume': 'Range volume',
+      'pick.clear': 'Clear selection',
       'float.dailyRange': '{n} / {total} days',
       'float.dailyReset': 'Reset',
       'float.dailyLoading': 'Loading daily…',
@@ -849,6 +859,9 @@ window.__ModuleLoader__.load({
       const [limitDownStats, setLimitDownStats] = React.useState({ sealed: 0, opened: 0, total: 0 })
       const [limitDownError, setLimitDownError] = React.useState(undefined)
       const hoverTimer = React.useRef(0)
+      // True while the intraday chart is being dragged: row hover previews must
+      // not replace or close the float until the drag ends.
+      const timelineDragRef = React.useRef(false)
       const failures = React.useRef(0)
       const panelRef = React.useRef(null)
       const syncInflight = React.useRef(false)
@@ -1445,6 +1458,7 @@ window.__ModuleLoader__.load({
               row: hover.row,
               rect: hover.rect,
               onLeave: () => setHover(undefined),
+              onDragChange: (active) => { timelineDragRef.current = active },
             })
             : null),
         document.body,
@@ -1452,6 +1466,7 @@ window.__ModuleLoader__.load({
 
       /** Hover intent, then hand the row to the floating card. */
       function onRowHover(event) {
+        if (timelineDragRef.current) return
         const rowEl = event.target instanceof Element ? event.target.closest('.dsh-zt-row') : null
         if (rowEl === null) return
         const code = rowEl.getAttribute('data-code')
@@ -1461,11 +1476,12 @@ window.__ModuleLoader__.load({
         const rect = rowEl.getBoundingClientRect()
         hoverTimer.current = window.setTimeout(() => {
           const row = ladder.rows.find((item) => item.code === code && item.tab === tab)
-          if (row !== undefined) setHover({ row, rect })
+          if (row !== undefined && !timelineDragRef.current) setHover({ row, rect })
         }, HOVER_DELAY_MS)
       }
 
       function onRowLeave(event) {
+        if (timelineDragRef.current) return
         window.clearTimeout(hoverTimer.current)
         const next = event.relatedTarget
         if (next instanceof Element && next.closest('.dsh-zt-float') !== null) return
@@ -1474,6 +1490,7 @@ window.__ModuleLoader__.load({
 
       /** Hover intent for the sprint table; its rows are not part of ladder.rows. */
       function onSprintHover(event) {
+        if (timelineDragRef.current) return
         const rowEl = event.target instanceof Element ? event.target.closest('.dsh-zt-sprint__row') : null
         if (rowEl === null) return
         const code = rowEl.getAttribute('data-code')
@@ -1483,12 +1500,13 @@ window.__ModuleLoader__.load({
         const rect = rowEl.getBoundingClientRect()
         hoverTimer.current = window.setTimeout(() => {
           const row = sprintRows.find((item) => item.code === code)
-          if (row !== undefined) setHover({ row, rect })
+          if (row !== undefined && !timelineDragRef.current) setHover({ row, rect })
         }, HOVER_DELAY_MS)
       }
 
       /** Hover intent for the limit-down pool. */
       function onLimitDownHover(event) {
+        if (timelineDragRef.current) return
         const rowEl = event.target instanceof Element ? event.target.closest('.dsh-zt-limitdown__row') : null
         if (rowEl === null) return
         const code = rowEl.getAttribute('data-code')
@@ -1498,12 +1516,13 @@ window.__ModuleLoader__.load({
         const rect = rowEl.getBoundingClientRect()
         hoverTimer.current = window.setTimeout(() => {
           const row = limitDownRows.find((item) => item.code === code)
-          if (row !== undefined) setHover({ row, rect })
+          if (row !== undefined && !timelineDragRef.current) setHover({ row, rect })
         }, HOVER_DELAY_MS)
       }
 
       /** Hover intent for the self-maintained watchlist; build a row from the quote. */
       function onWatchHover(event) {
+        if (timelineDragRef.current) return
         const target = event.target
         if (target instanceof Element && target.closest('.dsh-zt-watch__remove, .dsh-zt-watch__pin') !== null) {
           // The row is about to be acted on: never let the card sit next to the buttons.
@@ -1520,7 +1539,7 @@ window.__ModuleLoader__.load({
         const rect = rowEl.getBoundingClientRect()
         hoverTimer.current = window.setTimeout(() => {
           const entry = watch.find((item) => item.secid === secid)
-          if (entry === undefined) return
+          if (entry === undefined || timelineDragRef.current) return
           const quote = watchQuotes[secid]
           setHover({
             row: {
@@ -2403,9 +2422,10 @@ window.__ModuleLoader__.load({
         failed ? h('div', { className: 'dsh-zt-float__placeholder' }, '—') : null)
     }
 
-    function TimelineFloat({ t, row, rect, onLeave }) {
+    function TimelineFloat({ t, row, rect, onLeave, onDragChange }) {
       const [state, setState] = React.useState({ loading: true, data: undefined, stale: false })
       const [hoverIndex, setHoverIndex] = React.useState(undefined)
+      const [selectRange, setSelectRange] = React.useState(undefined)
       const [view, setView] = React.useState('minute')
       const [daily, setDaily] = React.useState({ loading: false, data: undefined })
       const [dailyHover, setDailyHover] = React.useState(undefined)
@@ -2414,7 +2434,21 @@ window.__ModuleLoader__.load({
       const [dailyResetKey, setDailyResetKey] = React.useState(0)
       const lastRef = React.useRef(undefined)
       const chartRef = React.useRef(null)
+      const dragRef = React.useRef(null)
+      const selectionCleanupRef = React.useRef(null)
       const refreshSec = 15
+
+      /** Stop listening for the active minute-chart drag, if any. */
+      const cancelDrag = () => {
+        const wasDragging = dragRef.current !== null
+        const cleanup = selectionCleanupRef.current
+        if (cleanup !== null) cleanup()
+        selectionCleanupRef.current = null
+        dragRef.current = null
+        // Tell the panel a drag is over so row hover previews may resume.
+        if (wasDragging && typeof onDragChange === 'function') onDragChange(false)
+      }
+      React.useEffect(() => () => cancelDrag(), [])
 
       React.useEffect(() => {
         let cancelled = false
@@ -2445,6 +2479,8 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         setView('minute')
         setHoverIndex(undefined)
+        setSelectRange(undefined)
+        cancelDrag()
         setDailyHover(undefined)
         setDailyZoomed(false)
         setDailySpan(0)
@@ -2520,28 +2556,94 @@ window.__ModuleLoader__.load({
       // The hovered minute's change against the previous close, like the price line.
       const hoverPct = shown === undefined ? undefined : changePctOf(shown[1], preClose)
       const hoverTone = hoverPct === undefined ? 'flat' : hoverPct > 0 ? 'up' : hoverPct < 0 ? 'down' : 'flat'
+      // Minute-chart drag selection { from, to } (inclusive point indexes).
+      const selection = view === 'minute' ? selectRange : undefined
+      const pickStats = minuteSelectionStats(points, selection)
+      const dragging = dragRef.current !== null
       const switchView = (next) => {
         if (next === view) return
         setHoverIndex(undefined)
+        cancelDrag()
+        setSelectRange(undefined)
         setDailyHover(undefined)
         setView(next)
       }
 
-      const onChartMove = (event) => {
+      /** Minute index under a clientX position on the intraday SVG (clamped to 0..total-1). */
+      const minuteIndexAt = (clientX) => {
         const box = chartRef.current
-        if (box === null || view === 'daily') return
-        const total = points.length
-        if (total === 0) return
+        if (box === null || view === 'daily') return undefined
         const bounds = box.getBoundingClientRect()
-        const inner = bounds.width - 12
-        if (inner <= 0) return
-        const ratio = Math.max(0, Math.min(1, (event.clientX - bounds.left - 6) / inner))
-        const slot = Math.round((((ratio * 288) - 6) / 276) * 240)
-        const next = Math.max(0, Math.min(total - 1, slot))
+        return minuteIndexFromX(clientX, bounds.left, bounds.width, points.length)
+      }
+      /** While dragging: extend the range from the anchor to the minute under clientX. */
+      const updateMinuteDrag = (clientX) => {
+        const drag = dragRef.current
+        if (drag === null) return
+        const next = minuteIndexAt(clientX)
+        if (next === undefined) return
+        if (next !== drag.anchor || Math.abs(clientX - drag.startX) > 2) drag.moved = true
+        drag.last = next
+        const from = Math.min(drag.anchor, next)
+        const to = Math.max(drag.anchor, next)
+        setSelectRange((previous) => (previous !== undefined && previous.from === from && previous.to === to ? previous : { from, to }))
+        setHoverIndex((previous) => (previous === next ? previous : next))
+      }
+      /** End a drag: a real drag keeps the inclusive range; a plain click clears it. */
+      const finishMinuteDrag = (clientX) => {
+        const drag = dragRef.current
+        if (drag === null) return
+        const at = typeof clientX === 'number' ? minuteIndexAt(clientX) : undefined
+        const endIndex = at !== undefined ? at : drag.last
+        cancelDrag()
+        if (!drag.moved) {
+          setSelectRange(undefined)
+          return
+        }
+        setSelectRange({ from: Math.min(drag.anchor, endIndex), to: Math.max(drag.anchor, endIndex) })
+        setHoverIndex(endIndex)
+      }
+      const clearMinuteSelection = () => {
+        cancelDrag()
+        setSelectRange(undefined)
+      }
+      const onChartMove = (event) => {
+        if (dragRef.current !== null) {
+          updateMinuteDrag(event.clientX)
+          return
+        }
+        const next = minuteIndexAt(event.clientX)
+        if (next === undefined) return
         setHoverIndex((previous) => (previous === next ? previous : next))
       }
       const onChartLeave = () => {
-        if (view === 'minute') setHoverIndex(undefined)
+        if (view === 'minute' && dragRef.current === null) setHoverIndex(undefined)
+      }
+      const onChartMouseDown = (event) => {
+        if (view !== 'minute' || (typeof event.button === 'number' && event.button !== 0)) return
+        const index = minuteIndexAt(event.clientX)
+        if (index === undefined) return
+        if (typeof event.preventDefault === 'function') event.preventDefault()
+        cancelDrag()
+        dragRef.current = { anchor: index, startX: event.clientX, last: index, moved: false }
+        setSelectRange({ from: index, to: index })
+        setHoverIndex(index)
+        // Rows underneath must not steal the hover preview while dragging.
+        if (typeof onDragChange === 'function') onDragChange(true)
+        // Window listeners keep the drag alive when the pointer leaves the SVG.
+        if (typeof window.addEventListener === 'function') {
+          const onMove = (moveEvent) => { updateMinuteDrag(moveEvent.clientX) }
+          const onUp = (upEvent) => { finishMinuteDrag(upEvent.clientX) }
+          window.addEventListener('mousemove', onMove)
+          window.addEventListener('mouseup', onUp)
+          selectionCleanupRef.current = () => {
+            window.removeEventListener('mousemove', onMove)
+            window.removeEventListener('mouseup', onUp)
+          }
+        }
+      }
+      const onChartMouseUp = (event) => {
+        if (dragRef.current !== null) finishMinuteDrag(event.clientX)
       }
 
       const isSprint = row.state === 'sprint'
@@ -2598,7 +2700,9 @@ window.__ModuleLoader__.load({
       return h('div', {
         className: 'dsh-zt-float',
         style: { left: position.left, top: position.top, width: floatWidth },
-        onMouseLeave: onLeave,
+        // A minute-chart drag may sweep outside the card; keep the float (and
+        // its window mouse listeners) mounted until the button is released.
+        onMouseLeave: (event) => { if (dragRef.current === null) onLeave(event) },
       },
       h('div', { className: 'dsh-zt-float__head' },
         h('span', { className: 'dsh-zt-float__name' }, row.name),
@@ -2639,7 +2743,10 @@ window.__ModuleLoader__.load({
                 onClick: resetDailyView,
               }, '↺')
               : null)
-          : null),
+          : h('span', {
+            className: 'dsh-zt-float__views-hint',
+            title: tx(t, 'float.pickHint'),
+          }, tx(t, 'float.pickHint'))),
       view === 'daily'
         ? h('div', { className: `dsh-zt-float__readout is-daily${dailyBounded !== undefined ? ' is-hover' : ''}` },
           ro(tx(t, 'readout.date'), dailyShown?.date ?? '—'),
@@ -2672,12 +2779,33 @@ window.__ModuleLoader__.load({
       ro(tx(t, 'readout.dea'), macdText(macd.dea[shownIndex]), undefined, 'is-dea'),
       ro(tx(t, 'readout.macd'), macdText(macd.histogram[shownIndex]),
         Number(macd.histogram[shownIndex]) >= 0 ? 'is-up' : Number(macd.histogram[shownIndex]) < 0 ? 'is-down' : undefined)),
+      view === 'minute' && pickStats !== undefined
+        ? h('div', {
+          className: `dsh-zt-float__pick${dragging ? ' is-dragging' : ''}`,
+          'data-from': pickStats.from,
+          'data-to': pickStats.to,
+        },
+        h('span', { className: 'dsh-zt-float__pick-range num' }, tx(t, 'pick.range', { from: pickStats.startTime, to: pickStats.endTime })),
+        h('span', { className: 'dsh-zt-float__pick-minutes num' }, tx(t, 'pick.minutes', { n: pickStats.minutes })),
+        h('span', { className: 'dsh-zt-float__pick-volume' },
+          h('span', { className: 'dsh-zt-float__pick-label' }, tx(t, 'pick.volume')),
+          h('b', { className: 'num' }, `${formatLots(pickStats.volume)} ${tx(t, 'unit.lots')}`)),
+        h('button', {
+          type: 'button',
+          className: 'dsh-zt-float__pick-clear',
+          title: tx(t, 'pick.clear'),
+          'aria-label': tx(t, 'pick.clear'),
+          onClick: clearMinuteSelection,
+        }, '✕'))
+        : null,
       h('div', {
         className: `dsh-zt-float__chart${view === 'daily' ? ' is-daily' : ''}`,
         ref: chartRef,
+        onMouseDown: onChartMouseDown,
         onMouseMove: onChartMove,
+        onMouseUp: onChartMouseUp,
         onMouseLeave: onChartLeave,
-        onDoubleClick: view === 'daily' ? resetDailyView : undefined,
+        onDoubleClick: view === 'daily' ? resetDailyView : clearMinuteSelection,
       },
       view === 'daily'
         ? daily.loading
@@ -2696,7 +2824,7 @@ window.__ModuleLoader__.load({
           ? h('div', { className: 'dsh-zt-float__placeholder' }, tx(t, 'float.loading'))
           : state.data === undefined
             ? h('div', { className: 'dsh-zt-float__placeholder' }, tx(t, 'float.error'))
-            : h('div', { dangerouslySetInnerHTML: { __html: chartSvg(state.data, row, boundedHover, macd) } })),
+            : h('div', { dangerouslySetInnerHTML: { __html: chartSvg(state.data, row, boundedHover, macd, selection) } })),
 
       view === 'daily'
         ? h('div', { className: 'dsh-zt-float__legend is-daily' },
@@ -2762,8 +2890,54 @@ window.__ModuleLoader__.load({
       return value.toFixed(abs >= 100 ? 2 : abs >= 1 ? 3 : 4)
     }
 
+    /**
+     * Map a clientX coordinate on the intraday chart box to the nearest minute
+     * slot (`0..240` = 09:30..15:00), clamped to the available points. Pure.
+     */
+    function minuteIndexFromX(clientX, left, width, total) {
+      if (!(total > 0) || !(width > 12)) return undefined
+      const inner = width - 12
+      const ratio = Math.max(0, Math.min(1, (clientX - left - 6) / inner))
+      const slot = Math.round((((ratio * 288) - 6) / 276) * 240)
+      return Math.max(0, Math.min(total - 1, slot))
+    }
+
+    /**
+     * Total volume (same 手 units as each minute point's `[3]`) for the
+     * selected inclusive minute range, plus its time labels and minute count.
+     * The range is clamped to the available points and accepts reversed
+     * `{ from, to }` input. Pure: exported for tests.
+     */
+    function minuteSelectionStats(points, range) {
+      if (!Array.isArray(points) || points.length === 0 || range === undefined || range === null) return undefined
+      const a = Number(range.from)
+      const b = Number(range.to)
+      if (!Number.isFinite(a) || !Number.isFinite(b)) return undefined
+      const last = points.length - 1
+      let from = Math.max(0, Math.min(last, Math.round(a)))
+      let to = Math.max(0, Math.min(last, Math.round(b)))
+      if (from > to) {
+        const swap = from
+        from = to
+        to = swap
+      }
+      let volume = 0
+      for (let index = from; index <= to; index += 1) {
+        const value = Number(points[index]?.[3])
+        if (Number.isFinite(value) && value > 0) volume += value
+      }
+      return {
+        from,
+        to,
+        startTime: String(points[from]?.[0] ?? ''),
+        endTime: String(points[to]?.[0] ?? ''),
+        minutes: to - from + 1,
+        volume: Math.round(volume * 100) / 100,
+      }
+    }
+
     /** Minute line + average + previous close + volume + MACD, drawn as plain SVG. */
-    function chartSvg(timeline, row, hoverIndex, macd) {
+    function chartSvg(timeline, row, hoverIndex, macd, selection) {
       const points = timeline?.points ?? []
       const derivedPreClose = row !== undefined && typeof row.price === 'number' && typeof row.pct === 'number' && row.pct > -99
         ? row.price / (1 + row.pct / 100)
@@ -2807,12 +2981,24 @@ window.__ModuleLoader__.load({
       const boundedHover = typeof hoverIndex === 'number' && hoverIndex >= 0 && hoverIndex < points.length
         ? hoverIndex
         : -1
+      // Drag-selected time range: translucent band across price/volume/MACD.
+      const pick = (() => {
+        if (selection === undefined || selection === null) return undefined
+        const a = Number(selection.from)
+        const b = Number(selection.to)
+        if (!Number.isFinite(a) || !Number.isFinite(b)) return undefined
+        const last = points.length - 1
+        const from = Math.max(0, Math.min(last, Math.round(a)))
+        const to = Math.max(0, Math.min(last, Math.round(b)))
+        return { from: Math.min(from, to), to: Math.max(from, to) }
+      })()
+      const inPick = (index) => pick !== undefined && index >= pick.from && index <= pick.to
       const bars = points.map((point, index) => {
         const volume = Number(point[3]) || 0
         const barHeight = Math.max(1, (volume / maxVolume) * volHeight)
         const previous = index === 0 ? preClose : Number(points[index - 1][1])
         const fill = Number(point[1]) >= previous ? 'var(--dsh-zt-up)' : 'var(--dsh-zt-down)'
-        const opacity = index === boundedHover ? '.9' : '.55'
+        const opacity = index === boundedHover ? '.95' : inPick(index) ? '.9' : '.55'
         return `<rect x="${(x(index) - 0.9).toFixed(1)}" y="${(volTop + volHeight - barHeight).toFixed(1)}" width="1.8" height="${barHeight.toFixed(1)}" rx="0.6" fill="${fill}" opacity="${opacity}"/>`
       }).join('')
       const series = macd ?? macdOf(points)
@@ -2827,7 +3013,7 @@ window.__ModuleLoader__.load({
         const top = Math.min(macdCenter, vy)
         const barHeight = Math.max(0.6, Math.abs(macdCenter - vy))
         const fill = value >= 0 ? 'var(--dsh-zt-up)' : 'var(--dsh-zt-down)'
-        const opacity = index === boundedHover ? '.9' : '.5'
+        const opacity = index === boundedHover ? '.95' : inPick(index) ? '.9' : '.5'
         return `<rect x="${(x(index) - 0.9).toFixed(1)}" y="${top.toFixed(1)}" width="1.8" height="${barHeight.toFixed(1)}" rx="0.5" fill="${fill}" opacity="${opacity}"/>`
       }).join('')
       const macdLine = (values, stroke, opacity) => {
@@ -2844,6 +3030,15 @@ window.__ModuleLoader__.load({
         }
         return segments.length === 0 ? '' : `<path d="${segments.join(' ')}" fill="none" stroke="${stroke}" stroke-width="1" opacity="${opacity}" stroke-linejoin="round"/>`
       }
+      const pickOverlay = pick === undefined ? '' : (() => {
+        const left = Math.max(6, x(pick.from) - 2.4)
+        const right = Math.min(width - 6, x(pick.to) + 2.4)
+        const plotBottom = macdTop + macdHeight
+        const top = padTop
+        return `<rect class="dsh-zt-svg__pick" data-from="${pick.from}" data-to="${pick.to}" x="${left.toFixed(1)}" y="${top.toFixed(1)}" width="${Math.max(2, right - left).toFixed(1)}" height="${(plotBottom - top).toFixed(1)}" rx="1.5" fill="var(--dsw-alias-brand-primary, #4d6bfe)" opacity=".13"/>`
+          + `<line class="dsh-zt-svg__pick-edge" x1="${left.toFixed(1)}" y1="${top.toFixed(1)}" x2="${left.toFixed(1)}" y2="${plotBottom.toFixed(1)}" stroke="var(--dsw-alias-brand-primary, #4d6bfe)" stroke-width=".9" opacity=".75"/>`
+          + `<line class="dsh-zt-svg__pick-edge" x1="${right.toFixed(1)}" y1="${top.toFixed(1)}" x2="${right.toFixed(1)}" y2="${plotBottom.toFixed(1)}" stroke="var(--dsw-alias-brand-primary, #4d6bfe)" stroke-width=".9" opacity=".75"/>`
+      })()
       const crosshair = boundedHover < 0 ? '' : (() => {
         const point = points[boundedHover]
         const cx = x(boundedHover).toFixed(1)
@@ -2876,6 +3071,7 @@ window.__ModuleLoader__.load({
       const axisPrice = (value) => Number(value).toFixed(row?.kind === 'fund' ? 3 : 2)
       return `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="intraday">
         ${grid}
+        ${pickOverlay}
         <line x1="6" y1="${y(preClose).toFixed(1)}" x2="${width - 6}" y2="${y(preClose).toFixed(1)}" stroke="var(--dsw-alias-label-secondary)" stroke-width="0.8" stroke-dasharray="3 3" opacity=".55"/>
         <path d="${areaPath}" fill="${color}" opacity=".1"/>
         <path d="${avgPath}" fill="none" stroke="var(--dsh-zt-warn)" stroke-width="1" opacity=".9"/>
@@ -3860,7 +4056,7 @@ window.__ModuleLoader__.load({
 .dsh-zt-float__ro b { font-size: 10.5px; font-weight: 600; color: var(--dsw-alias-label-primary, #1d2129); }
 .dsh-zt-float__ro b.is-up { color: var(--dsw-alias-state-error-primary, #e5484d); }
 .dsh-zt-float__ro b.is-down { color: var(--dsw-alias-state-success-primary, #0d9f74); }
-.dsh-zt-float__chart { position: relative; padding: 2px 6px 0; min-height: 172px; cursor: crosshair; }
+.dsh-zt-float__chart { position: relative; padding: 2px 6px 0; min-height: 172px; cursor: crosshair; user-select: none; -webkit-user-select: none; }
 .dsh-zt-float__chart.is-daily { min-height: 0; height: 250px; padding: 0 6px; user-select: none; }
 .dsh-zt-float__chart svg { display: block; width: 100%; height: auto; }
 .dsh-zt-daily__wrap { position: relative; width: 100%; height: 250px; }
@@ -3871,6 +4067,26 @@ window.__ModuleLoader__.load({
   border: 1px solid rgba(77,107,254,.85); background: rgba(77,107,254,.16);
 }
 .dsh-zt-float__placeholder { display: grid; place-items: center; height: 120px; color: var(--dsw-alias-label-secondary, #6b7280); font-size: 11px; }
+.dsh-zt-float__pick {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 2px 7px;
+  margin: 3px 11px 3px; padding: 3px 6px 3px 8px; border-radius: 6px;
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary, #4d6bfe) 9%, transparent);
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-brand-primary, #4d6bfe) 28%, transparent);
+  font-size: 9.5px; color: var(--dsw-alias-label-secondary, #6b7280); white-space: nowrap;
+}
+.dsh-zt-float__pick.is-dragging { background: color-mix(in srgb, var(--dsw-alias-brand-primary, #4d6bfe) 14%, transparent); }
+.dsh-zt-float__pick-range { font-weight: 600; color: var(--dsw-alias-brand-primary, #4d6bfe); font-variant-numeric: tabular-nums; }
+.dsh-zt-float__pick-minutes { font-variant-numeric: tabular-nums; }
+.dsh-zt-float__pick-volume { margin-left: auto; display: inline-flex; align-items: baseline; gap: 4px; }
+.dsh-zt-float__pick-label { color: var(--dsw-alias-label-secondary, #6b7280); }
+.dsh-zt-float__pick-volume b { font-size: 10.5px; font-weight: 600; color: var(--dsw-alias-label-primary, #1d2129); font-variant-numeric: tabular-nums; }
+.dsh-zt-float__pick-clear {
+  appearance: none; flex: none; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 4px;
+  background: transparent; color: var(--dsw-alias-label-secondary, #6b7280);
+  font: inherit; font-size: 10px; line-height: 1; cursor: pointer;
+}
+.dsh-zt-float__pick-clear:hover { background: var(--dsw-alias-bg-layer-2, #eef0f4); color: var(--dsw-alias-label-primary, #1d2129); }
+.dsh-zt-float__pick-clear:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary, #4d6bfe); outline-offset: 1px; }
 .dsh-zt-float__legend { display: flex; align-items: center; gap: 12px; padding: 3px 12px 7px; font-size: 9.5px; color: var(--dsw-alias-label-secondary, #6b7280); }
 .dsh-zt-float__legend i { display: inline-block; width: 10px; height: 2px; border-radius: 1px; margin-right: 4px; vertical-align: middle; }
 .dsh-zt-float__legend .lg-price { background: var(--dsw-alias-state-error-primary, #e5484d); }
@@ -3899,8 +4115,9 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'locale'],
       // Pure helpers exposed for the Host-side client tests (loaded without a page).
       __test: {
-        emaOf, macdOf, macdText, chartSvg, kindFromSecid, secidForCode, priceTextOf, changePctOf, capText, rowsHtml,
+        emaOf, macdOf, macdText, chartSvg, minuteIndexFromX, minuteSelectionStats, kindFromSecid, secidForCode, priceTextOf, changePctOf, capText, rowsHtml,
         orderWatchEntries, normalizeWatchGroups, defaultWatchGroups, cleanWatchGroupName, parseRemoteWatchlist, normalizeWatchSorts,
+        TimelineFloat,
       },
       apply(ctx) {
         ctx.effect(() => {

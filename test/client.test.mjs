@@ -30,7 +30,7 @@ const ReactStub = {
   forwardRef: (fn) => fn,
 }
 const plugin = definition.factory((name) => (name === 'react' ? ReactStub : { createPortal: () => null }))
-const { emaOf, macdOf, macdText, chartSvg, kindFromSecid, secidForCode, priceTextOf, changePctOf, capText, rowsHtml, orderWatchEntries, normalizeWatchGroups, defaultWatchGroups, cleanWatchGroupName, parseRemoteWatchlist, normalizeWatchSorts } = plugin.__test
+const { emaOf, macdOf, macdText, chartSvg, minuteIndexFromX, minuteSelectionStats, kindFromSecid, secidForCode, priceTextOf, changePctOf, capText, rowsHtml, orderWatchEntries, normalizeWatchGroups, defaultWatchGroups, cleanWatchGroupName, parseRemoteWatchlist, normalizeWatchSorts } = plugin.__test
 
 const points = (closes) => closes.map((close, index) => {
   const minute = index + 570
@@ -105,6 +105,65 @@ test('chartSvg draws the MACD pane below price and volume', () => {
   // No points → the placeholder, not a broken SVG.
   const empty = chartSvg({ preClose: 10, points: [] }, row, -1, macdOf([]))
   assert.ok(empty.includes('dsh-zt-float__placeholder'))
+})
+
+test('chartSvg draws the drag-selected time band across the panes', () => {
+  const rows = points(closes)
+  const row = { price: 11.2, pct: 2.3 }
+  const macd = macdOf(rows)
+  const plain = chartSvg({ preClose: 10.95, points: rows }, row, -1, macd)
+  assert.ok(!plain.includes('dsh-zt-svg__pick'), 'no band without a selection')
+  const picked = chartSvg({ preClose: 10.95, points: rows }, row, -1, macd, { from: 2, to: 5 })
+  const band = /<rect class="dsh-zt-svg__pick"[^>]*>/.exec(picked)?.[0] ?? ''
+  assert.ok(band.includes('data-from="2"') && band.includes('data-to="5"'))
+  assert.equal((picked.match(/dsh-zt-svg__pick-edge/g) ?? []).length, 2, 'two edge markers')
+  const bandX = (html) => Number(/<rect class="dsh-zt-svg__pick"[^>]* x="([\d.]+)"/.exec(html)?.[1])
+  const bandW = (html) => Number(/<rect class="dsh-zt-svg__pick"[^>]* width="([\d.]+)"/.exec(html)?.[1])
+  assert.ok(bandW(picked) > 0)
+  const wider = chartSvg({ preClose: 10.95, points: rows }, row, -1, macd, { from: 2, to: 9 })
+  assert.ok(bandW(wider) > bandW(picked), 'wider selection → wider band')
+  assert.ok(bandW(wider) < 276, 'band stays inside the plot')
+  // Reversed from/to yields the same band.
+  const reversed = chartSvg({ preClose: 10.95, points: rows }, row, -1, macd, { from: 5, to: 2 })
+  assert.equal(bandX(reversed), bandX(picked))
+  assert.equal(bandW(reversed), bandW(picked))
+  // Out-of-range selections clamp instead of throwing.
+  assert.ok(chartSvg({ preClose: 10.95, points: rows }, row, -1, macd, { from: 900, to: -5 }).includes('dsh-zt-svg__pick'))
+})
+
+test('minuteSelectionStats sums minute volumes over the inclusive range', () => {
+  const samples = [
+    ['09:30', 10, 10, 100], ['09:31', 10.1, 10.05, 200], ['09:32', 10.2, 10.1, 300],
+    ['09:33', 10.3, 10.2, 400], ['09:34', 10.4, 10.3, 500],
+  ]
+  assert.deepEqual(minuteSelectionStats(samples, { from: 1, to: 3 }), {
+    from: 1, to: 3, startTime: '09:31', endTime: '09:33', minutes: 3, volume: 900,
+  })
+  assert.deepEqual(minuteSelectionStats(samples, { from: 2, to: 2 }), {
+    from: 2, to: 2, startTime: '09:32', endTime: '09:32', minutes: 1, volume: 300,
+  })
+  // Reversed range gives the same result; out-of-range indexes clamp.
+  assert.deepEqual(minuteSelectionStats(samples, { from: 3, to: 1 }), minuteSelectionStats(samples, { from: 1, to: 3 }))
+  assert.deepEqual(minuteSelectionStats(samples, { from: -4, to: 90 }), {
+    from: 0, to: 4, startTime: '09:30', endTime: '09:34', minutes: 5, volume: 1500,
+  })
+  // Non-numeric volumes count as zero instead of poisoning the sum.
+  assert.equal(minuteSelectionStats([['09:30', 1, 1, 100], ['09:31', 1, 1, 'x'], ['09:32', 1, 1, NaN]], { from: 0, to: 2 }).volume, 100)
+  assert.equal(minuteSelectionStats(samples, undefined), undefined)
+  assert.equal(minuteSelectionStats(samples, { from: 'bad', to: 2 }), undefined)
+  assert.equal(minuteSelectionStats([], { from: 0, to: 0 }), undefined)
+})
+
+test('minuteIndexFromX maps the chart box to minute slots and clamps to available points', () => {
+  // Box 300px wide at left=100: interior x=106..394 spans 241 slots.
+  assert.equal(minuteIndexFromX(106, 100, 300, 241), 0)
+  assert.equal(minuteIndexFromX(0, 100, 300, 241), 0, 'left of plot clamps to the first minute')
+  assert.equal(minuteIndexFromX(250, 100, 300, 241), 120, 'box midpoint maps to the midday slot')
+  assert.equal(minuteIndexFromX(388, 100, 300, 241), 240)
+  assert.equal(minuteIndexFromX(9999, 100, 300, 241), 240, 'right of plot clamps to the last minute')
+  assert.equal(minuteIndexFromX(250, 100, 300, 10), 9, 'clamped to the available points')
+  assert.equal(minuteIndexFromX(250, 100, 300, 0), undefined)
+  assert.equal(minuteIndexFromX(250, 100, 12, 241), undefined)
 })
 
 test('kindFromSecid mirrors the Host classification', () => {
