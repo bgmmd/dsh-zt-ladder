@@ -831,6 +831,29 @@ window.__ModuleLoader__.load({
     // Panel
     // -----------------------------------------------------------------------
 
+    /**
+     * Whether a document-level mousedown lands outside the panel and its hover
+     * float. A React mousedown handler may re-render and detach `event.target`
+     * before this native listener runs (starting an intraday chart drag swaps
+     * the inline SVG), which makes `root.contains(target)` false even though
+     * the press began inside the panel. `composedPath()` still lists the
+     * original ancestors, so the press is recognised as inside. Pure: tested.
+     */
+    function isOutsidePanelDown(event, root) {
+      if (root === null || root === undefined || event === null || event === undefined) return false
+      const target = event.target
+      if (typeof root.contains === 'function' && root.contains(target)) return false
+      const path = typeof event.composedPath === 'function' ? event.composedPath() : []
+      if (Array.isArray(path)) {
+        if (path.includes(root)) return false
+        if (path.some((node) => node !== null && typeof node === 'object'
+          && typeof node.closest === 'function' && node.closest('.dsh-zt-float') !== null)) return false
+      }
+      if (target !== null && typeof target === 'object'
+        && typeof target.closest === 'function' && target.closest('.dsh-zt-float') !== null) return false
+      return true
+    }
+
     function LadderPanel(props) {
       const t = props.t
       const dataSnapshot = React.useSyncExternalStore(subscribeData, snapshotData)
@@ -893,11 +916,7 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         const onKey = (event) => { if (event.key === 'Escape') closePanel() }
         const onDown = (event) => {
-          const root = panelRef.current
-          if (root === null) return
-          if (root.contains(event.target)) return
-          if (event.target instanceof Element && event.target.closest('.dsh-zt-float') !== null) return
-          closePanel()
+          if (isOutsidePanelDown(event, panelRef.current)) closePanel()
         }
         document.addEventListener('keydown', onKey)
         document.addEventListener('mousedown', onDown)
@@ -2704,7 +2723,7 @@ window.__ModuleLoader__.load({
         // its window mouse listeners) mounted until the button is released.
         onMouseLeave: (event) => { if (dragRef.current === null) onLeave(event) },
       },
-      h('div', { className: 'dsh-zt-float__head' },
+      h('div', { key: 'head', className: 'dsh-zt-float__head' },
         h('span', { className: 'dsh-zt-float__name' }, row.name),
         h('span', { className: 'dsh-zt-float__code num' }, row.code),
         h('span', { className: `dsh-zt-chip ${chipClass}` }, chip),
@@ -2715,7 +2734,7 @@ window.__ModuleLoader__.load({
         h('span', { className: `dsh-zt-float__price is-${pctClass(row.pct)}` },
           h('b', { className: 'num' }, priceTextOf(row.price, row.kind)),
           h('span', { className: 'num' }, pctText(row.pct)))),
-      h('div', { className: 'dsh-zt-float__views' },
+      h('div', { key: 'views', className: 'dsh-zt-float__views' },
         h('div', { className: 'dsh-zt-float__seg', role: 'group' },
           h('button', {
             type: 'button',
@@ -2748,7 +2767,7 @@ window.__ModuleLoader__.load({
             title: tx(t, 'float.pickHint'),
           }, tx(t, 'float.pickHint'))),
       view === 'daily'
-        ? h('div', { className: `dsh-zt-float__readout is-daily${dailyBounded !== undefined ? ' is-hover' : ''}` },
+        ? h('div', { key: 'readout', className: `dsh-zt-float__readout is-daily${dailyBounded !== undefined ? ' is-hover' : ''}` },
           ro(tx(t, 'readout.date'), dailyShown?.date ?? '—'),
           ro(tx(t, 'readout.open'), priceTextOf(dailyShown?.open, row.kind)),
           ro(tx(t, 'readout.high'), priceTextOf(dailyShown?.high, row.kind)),
@@ -2765,7 +2784,7 @@ window.__ModuleLoader__.load({
           ro(tx(t, 'readout.turnover'), dailyShown === undefined || !(Number(dailyShown.turnover) > 0)
             ? '—'
             : `${Number(dailyShown.turnover).toFixed(2)}%`))
-        : h('div', { className: `dsh-zt-float__readout is-minute${boundedHover !== undefined ? ' is-hover' : ''}` },
+        : h('div', { key: 'readout', className: `dsh-zt-float__readout is-minute${boundedHover !== undefined ? ' is-hover' : ''}` },
           ro(tx(t, 'readout.time'), shown?.[0] ?? '—'),
           ro(tx(t, 'readout.price'), priceTextOf(shown === undefined ? undefined : Number(shown[1]), row.kind), priceTone === 'up' ? 'is-up' : priceTone === 'down' ? 'is-down' : undefined),
           ro(tx(t, 'readout.change'), hoverPct === undefined ? '—' : pctText(hoverPct),
@@ -2773,32 +2792,15 @@ window.__ModuleLoader__.load({
           ro(tx(t, 'readout.avg'), priceTextOf(shown === undefined ? undefined : Number(shown[2]), row.kind)),
           ro(tx(t, 'readout.volume'), shown === undefined ? '—' : `${formatLots(shown[3])} ${tx(t, 'unit.lots')}`)),
       view === 'daily' ? null : h('div', {
+        key: 'macd',
         className: `dsh-zt-float__readout is-macd${boundedHover !== undefined ? ' is-hover' : ''}`,
       },
       ro(tx(t, 'readout.dif'), macdText(macd.dif[shownIndex]), undefined, 'is-dif'),
       ro(tx(t, 'readout.dea'), macdText(macd.dea[shownIndex]), undefined, 'is-dea'),
       ro(tx(t, 'readout.macd'), macdText(macd.histogram[shownIndex]),
         Number(macd.histogram[shownIndex]) >= 0 ? 'is-up' : Number(macd.histogram[shownIndex]) < 0 ? 'is-down' : undefined)),
-      view === 'minute' && pickStats !== undefined
-        ? h('div', {
-          className: `dsh-zt-float__pick${dragging ? ' is-dragging' : ''}`,
-          'data-from': pickStats.from,
-          'data-to': pickStats.to,
-        },
-        h('span', { className: 'dsh-zt-float__pick-range num' }, tx(t, 'pick.range', { from: pickStats.startTime, to: pickStats.endTime })),
-        h('span', { className: 'dsh-zt-float__pick-minutes num' }, tx(t, 'pick.minutes', { n: pickStats.minutes })),
-        h('span', { className: 'dsh-zt-float__pick-volume' },
-          h('span', { className: 'dsh-zt-float__pick-label' }, tx(t, 'pick.volume')),
-          h('b', { className: 'num' }, `${formatLots(pickStats.volume)} ${tx(t, 'unit.lots')}`)),
-        h('button', {
-          type: 'button',
-          className: 'dsh-zt-float__pick-clear',
-          title: tx(t, 'pick.clear'),
-          'aria-label': tx(t, 'pick.clear'),
-          onClick: clearMinuteSelection,
-        }, '✕'))
-        : null,
       h('div', {
+        key: 'chart',
         className: `dsh-zt-float__chart${view === 'daily' ? ' is-daily' : ''}`,
         ref: chartRef,
         onMouseDown: onChartMouseDown,
@@ -2825,19 +2827,42 @@ window.__ModuleLoader__.load({
           : state.data === undefined
             ? h('div', { className: 'dsh-zt-float__placeholder' }, tx(t, 'float.error'))
             : h('div', { dangerouslySetInnerHTML: { __html: chartSvg(state.data, row, boundedHover, macd, selection) } })),
+      // Selection bar belongs below the chart: showing it must not shift the
+      // chart under the pointer while the drag is in progress. Keyed children
+      // keep the chart DOM node stable when this row appears / disappears.
+      view === 'minute' && pickStats !== undefined
+        ? h('div', {
+          key: 'pick',
+          className: `dsh-zt-float__pick${dragging ? ' is-dragging' : ''}`,
+          'data-from': pickStats.from,
+          'data-to': pickStats.to,
+        },
+        h('span', { className: 'dsh-zt-float__pick-range num' }, tx(t, 'pick.range', { from: pickStats.startTime, to: pickStats.endTime })),
+        h('span', { className: 'dsh-zt-float__pick-minutes num' }, tx(t, 'pick.minutes', { n: pickStats.minutes })),
+        h('span', { className: 'dsh-zt-float__pick-volume' },
+          h('span', { className: 'dsh-zt-float__pick-label' }, tx(t, 'pick.volume')),
+          h('b', { className: 'num' }, `${formatLots(pickStats.volume)} ${tx(t, 'unit.lots')}`)),
+        h('button', {
+          type: 'button',
+          className: 'dsh-zt-float__pick-clear',
+          title: tx(t, 'pick.clear'),
+          'aria-label': tx(t, 'pick.clear'),
+          onClick: clearMinuteSelection,
+        }, '✕'))
+        : null,
 
       view === 'daily'
-        ? h('div', { className: 'dsh-zt-float__legend is-daily' },
+        ? h('div', { key: 'legend', className: 'dsh-zt-float__legend is-daily' },
           h('span', null, h('i', { className: 'lg-ma5' }), 'MA5'),
           h('span', null, h('i', { className: 'lg-ma10' }), 'MA10'),
           h('span', null, h('i', { className: 'lg-ma20' }), 'MA20'),
           h('span', null, h('i', { className: 'lg-vol' }), tx(t, 'chart.volume')))
-        : h('div', { className: 'dsh-zt-float__legend' },
+        : h('div', { key: 'legend', className: 'dsh-zt-float__legend' },
           h('span', null, h('i', { className: 'lg-price' }), tx(t, 'chart.intraday')),
           h('span', null, h('i', { className: 'lg-avg' }), tx(t, 'float.avg')),
           h('span', null, h('i', { className: 'lg-prev' }), tx(t, 'float.preClose')),
           h('span', null, h('i', { className: 'lg-vol' }), tx(t, 'chart.volume'))),
-      h('div', { className: 'dsh-zt-float__meta' },
+      h('div', { key: 'meta', className: 'dsh-zt-float__meta' },
         h('span', null, meta, view === 'minute' && state.stale ? h('span', { className: 'dsh-zt-float__stale' }, ` · ${tx(t, 'float.stale')}`) : null),
         h('span', { className: 'dsh-zt-float__live' }, h('i'), tx(t, view === 'daily' ? 'float.daily' : 'float.live'))))
     }
@@ -4117,7 +4142,7 @@ window.__ModuleLoader__.load({
       __test: {
         emaOf, macdOf, macdText, chartSvg, minuteIndexFromX, minuteSelectionStats, kindFromSecid, secidForCode, priceTextOf, changePctOf, capText, rowsHtml,
         orderWatchEntries, normalizeWatchGroups, defaultWatchGroups, cleanWatchGroupName, parseRemoteWatchlist, normalizeWatchSorts,
-        TimelineFloat,
+        isOutsidePanelDown, TimelineFloat,
       },
       apply(ctx) {
         ctx.effect(() => {

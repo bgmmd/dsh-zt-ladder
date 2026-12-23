@@ -30,7 +30,7 @@ const ReactStub = {
   forwardRef: (fn) => fn,
 }
 const plugin = definition.factory((name) => (name === 'react' ? ReactStub : { createPortal: () => null }))
-const { emaOf, macdOf, macdText, chartSvg, minuteIndexFromX, minuteSelectionStats, kindFromSecid, secidForCode, priceTextOf, changePctOf, capText, rowsHtml, orderWatchEntries, normalizeWatchGroups, defaultWatchGroups, cleanWatchGroupName, parseRemoteWatchlist, normalizeWatchSorts } = plugin.__test
+const { emaOf, macdOf, macdText, chartSvg, minuteIndexFromX, minuteSelectionStats, kindFromSecid, secidForCode, priceTextOf, changePctOf, capText, rowsHtml, orderWatchEntries, normalizeWatchGroups, defaultWatchGroups, cleanWatchGroupName, parseRemoteWatchlist, normalizeWatchSorts, isOutsidePanelDown } = plugin.__test
 
 const points = (closes) => closes.map((close, index) => {
   const minute = index + 570
@@ -347,4 +347,24 @@ test('normalizeWatchSorts keeps per-group directions and migrates the old single
   assert.deepEqual(normalizeWatchSorts(null), {})
   assert.deepEqual(normalizeWatchSorts('weird'), {})
   assert.deepEqual(normalizeWatchSorts(['asc']), {})
+})
+
+test('isOutsidePanelDown keeps the panel open when a chart mousedown detached its target', () => {
+  const bodyEl = { kind: 'body' }
+  const documentEl = { kind: 'document' }
+  const svgWrapper = { kind: 'wrapper' }
+  const floatEl = { kind: 'float', closest: (sel) => (sel === '.dsh-zt-float' ? floatEl : null) }
+  const attachedInside = { kind: 'row' }
+  const floatChild = { kind: 'svg', closest: (sel) => (sel === '.dsh-zt-float' ? floatEl : null) }
+  const detachedSvg = { kind: 'detached-svg', closest: () => null }
+  const root = { kind: 'panel', contains: (node) => node === attachedInside || node === floatChild }
+  // Native listener runs after React re-rendered the chart and detached the SVG target:
+  // root.contains is false, but composedPath still carries the original ancestors.
+  assert.equal(isOutsidePanelDown({ target: detachedSvg, composedPath: () => [detachedSvg, svgWrapper, floatEl, root, documentEl] }, root), false)
+  assert.equal(isOutsidePanelDown({ target: detachedSvg, composedPath: () => [detachedSvg, floatEl] }, root), false, 'path touching the float is inside')
+  assert.equal(isOutsidePanelDown({ target: attachedInside, composedPath: () => [attachedInside, root] }, root), false)
+  assert.equal(isOutsidePanelDown({ target: floatChild }, root), false, 'attached float child is recognised without composedPath')
+  assert.equal(isOutsidePanelDown({ target: detachedSvg, composedPath: () => [detachedSvg, bodyEl, documentEl] }, root), true, 'real outside press closes')
+  assert.equal(isOutsidePanelDown({ target: attachedInside, composedPath: () => [detachedSvg, root, bodyEl] }, root), false, 'any path containing the root is inside')
+  assert.equal(isOutsidePanelDown({ target: detachedSvg }, null), false, 'missing root never closes')
 })
