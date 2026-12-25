@@ -41,6 +41,8 @@ window.__ModuleLoader__.load({
     const REMOTE_SYNC_TIMEOUT_MS = 8000
     const WATCH_REFRESH_MS = 3000
     const PIN_KEY = `${PACKAGE}:pinned`
+    /** User preference: whether the header trigger button is hidden. */
+    const TRIGGER_HIDDEN_KEY = `${PACKAGE}:trigger-hidden`
     /** Pinned quote cadence in the header trigger: live during the session, slow otherwise. */
     const PIN_REFRESH_MS = 3000
     const PIN_IDLE_REFRESH_MS = 30000
@@ -50,6 +52,8 @@ window.__ModuleLoader__.load({
     const zh = {
       'trigger': '连板天梯',
       'trigger.aria': '连板天梯',
+      'trigger.hide': '隐藏连板天梯按钮',
+      'trigger.show': '显示连板天梯按钮',
       'badge.max': '最高{n}板',
       'panel.title': '连板天梯',
       'panel.close': '关闭',
@@ -236,6 +240,8 @@ window.__ModuleLoader__.load({
     const en = {
       'trigger': 'Ladder',
       'trigger.aria': 'Limit-up ladder',
+      'trigger.hide': 'Hide the limit-up ladder button',
+      'trigger.show': 'Show the limit-up ladder button',
       'badge.max': 'max {n}',
       'panel.title': 'Limit-up ladder',
       'panel.close': 'Close',
@@ -475,6 +481,29 @@ window.__ModuleLoader__.load({
     function closePanel() {
       if (!uiState.open) return
       setUi({ open: false })
+    }
+
+    // Header trigger visibility (global preference, default visible).
+    let triggerHidden = readTriggerHidden()
+    const triggerHiddenListeners = new Set()
+    const subscribeTriggerHidden = (listener) => { triggerHiddenListeners.add(listener); return () => triggerHiddenListeners.delete(listener) }
+    const snapshotTriggerHidden = () => triggerHidden
+    function readTriggerHidden() {
+      try {
+        return window.localStorage?.getItem(TRIGGER_HIDDEN_KEY) === '1'
+      } catch {
+        return false
+      }
+    }
+    function setTriggerHidden(hidden) {
+      const next = hidden === true
+      try {
+        if (next) window.localStorage?.setItem(TRIGGER_HIDDEN_KEY, '1')
+        else window.localStorage?.removeItem(TRIGGER_HIDDEN_KEY)
+      } catch { /* storage is optional */ }
+      if (triggerHidden === next) return
+      triggerHidden = next
+      for (const listener of triggerHiddenListeners) listener()
     }
 
     async function post(action, payload) {
@@ -751,11 +780,29 @@ window.__ModuleLoader__.load({
     // Trigger
     // -----------------------------------------------------------------------
 
+    /** Eye / crossed-eye icon for the trigger's hide-show toggle. */
+    function EyeIcon({ off }) {
+      const stroke = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round' }
+      return h('svg', { width: 13, height: 13, viewBox: '0 0 24 24', 'aria-hidden': true, ...stroke },
+        off
+          ? [
+            h('path', { key: 'slash', d: 'M3 3l18 18' }),
+            h('path', { key: 'top', d: 'M10.6 5.2A10.7 10.7 0 0 1 12 5c6.4 0 10 7 10 7a18 18 0 0 1-3.2 4.1' }),
+            h('path', { key: 'bottom', d: 'M6.6 6.7C3.7 8.4 2 12 2 12s3.6 7 10 7c1.6 0 3-.4 4.3-1' }),
+            h('path', { key: 'arc', d: 'M9.9 9.9a3 3 0 0 0 4.2 4.2' }),
+          ]
+          : [
+            h('path', { key: 'outline', d: 'M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z' }),
+            h('circle', { key: 'pupil', cx: 12, cy: 12, r: 3 }),
+          ])
+    }
+
     function HeaderTrigger(props) {
       const t = props.t
       const snapshot = React.useSyncExternalStore(subscribeUi, snapshotUi)
       const dataSnapshot = React.useSyncExternalStore(subscribeData, snapshotData)
       const pin = React.useSyncExternalStore(subscribePin, snapshotPin)
+      const hidden = React.useSyncExternalStore(subscribeTriggerHidden, snapshotTriggerHidden)
       const buttonRef = React.useRef(null)
       const sessionId = props.sessionId
       const isOpen = snapshot.open && snapshot.sessionId === sessionId
@@ -767,44 +814,67 @@ window.__ModuleLoader__.load({
       const pinPct = pctText(pin.quote?.pct)
 
       React.useEffect(() => {
-        if (dataState.ladder === undefined) void loadLadder(false, true)
-      }, [])
+        // While hidden there is no button to label; fetch stats once shown.
+        if (hidden || dataState.ladder !== undefined) return
+        void loadLadder(false, true)
+      }, [hidden])
 
       React.useEffect(() => {
-        if (isOpen || pin.entry === undefined) return undefined
+        // No live quote polling for a hidden trigger (and none needed while the panel is open).
+        if (hidden || isOpen || pin.entry === undefined) return undefined
         return startPinPolling()
-      }, [isOpen, pin.entry])
+      }, [hidden, isOpen, pin.entry])
 
-      return h('button', {
-        ref: buttonRef,
-        type: 'button',
-        className: `dsh-zt-trigger${isOpen ? ' is-open' : ''}`,
-        title: tx(t, 'trigger.aria'),
-        'aria-haspopup': 'dialog',
-        'aria-expanded': isOpen,
-        onClick: () => {
-          if (isOpen) {
+      const toggleLabel = tx(t, hidden ? 'trigger.show' : 'trigger.hide')
+      return h('span', { className: `dsh-zt-trigger-wrap${hidden ? ' is-hidden' : ''}` },
+        hidden
+          ? null
+          : h('button', {
+            ref: buttonRef,
+            type: 'button',
+            className: `dsh-zt-trigger${isOpen ? ' is-open' : ''}`,
+            title: tx(t, 'trigger.aria'),
+            'aria-haspopup': 'dialog',
+            'aria-expanded': isOpen,
+            onClick: () => {
+              if (isOpen) {
+                closePanel()
+                return
+              }
+              const rect = buttonRef.current !== null ? buttonRef.current.getBoundingClientRect() : undefined
+              openPanel(sessionId, rect)
+            },
+          },
+          h(FlameIcon),
+          h('span', { className: 'dsh-zt-trigger__label' }, tx(t, 'trigger')),
+          pinned !== undefined
+            ? h('span', {
+              className: 'dsh-zt-trigger__pin',
+              title: `${pinName} ${pinned.code} · ${pinPrice} ${pinPct}${pin.marketOpen === false ? ` · ${tx(t, 'market.closed')}` : ''}`,
+            },
+            h('span', { className: 'dsh-zt-trigger__pin-name' }, pinName),
+            h('span', { className: 'dsh-zt-trigger__pin-price num' }, pinPrice),
+            h('span', { className: `dsh-zt-trigger__pin-pct num is-${pctClass(pin.quote?.pct)}` }, pinPct))
+            : stats !== undefined ? h('span', { className: 'dsh-zt-trigger__badge num' }, tx(t, 'badge.max', { n: stats.maxBoard })) : null,
+          h('span', { className: 'dsh-zt-trigger__chev' },
+            h('svg', { width: 10, height: 10, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2.4, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+              h('path', { d: 'm6 9 6 6 6-6' })))),
+        h('button', {
+          type: 'button',
+          className: `dsh-zt-trigger__toggle${hidden ? ' is-restore' : ''}`,
+          title: toggleLabel,
+          'aria-label': toggleLabel,
+          'data-state': hidden ? 'hidden' : 'shown',
+          onClick: (event) => {
+            if (event !== null && event !== undefined && typeof event.stopPropagation === 'function') event.stopPropagation()
+            if (hidden) {
+              setTriggerHidden(false)
+              return
+            }
+            setTriggerHidden(true)
             closePanel()
-            return
-          }
-          const rect = buttonRef.current !== null ? buttonRef.current.getBoundingClientRect() : undefined
-          openPanel(sessionId, rect)
-        },
-      },
-      h(FlameIcon),
-      h('span', { className: 'dsh-zt-trigger__label' }, tx(t, 'trigger')),
-      pinned !== undefined
-        ? h('span', {
-          className: 'dsh-zt-trigger__pin',
-          title: `${pinName} ${pinned.code} · ${pinPrice} ${pinPct}${pin.marketOpen === false ? ` · ${tx(t, 'market.closed')}` : ''}`,
-        },
-        h('span', { className: 'dsh-zt-trigger__pin-name' }, pinName),
-        h('span', { className: 'dsh-zt-trigger__pin-price num' }, pinPrice),
-        h('span', { className: `dsh-zt-trigger__pin-pct num is-${pctClass(pin.quote?.pct)}` }, pinPct))
-        : stats !== undefined ? h('span', { className: 'dsh-zt-trigger__badge num' }, tx(t, 'badge.max', { n: stats.maxBoard })) : null,
-      h('span', { className: 'dsh-zt-trigger__chev' },
-        h('svg', { width: 10, height: 10, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2.4, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
-          h('path', { d: 'm6 9 6 6 6-6' }))))
+          },
+        }, h(EyeIcon, { off: !hidden })))
     }
 
     // -----------------------------------------------------------------------
@@ -3487,6 +3557,18 @@ window.__ModuleLoader__.load({
 .dsh-zt-trigger:hover { background: var(--dsw-alias-bg-layer-2, #eef0f4); }
 .dsh-zt-trigger.is-open { background: var(--dsw-alias-bg-layer-2, #eef0f4); border-color: var(--dsw-alias-brand-primary, #4d6bfe); }
 .dsh-zt-trigger svg { color: var(--dsw-alias-state-error-primary, #e5484d); }
+.dsh-zt-trigger-wrap { display: inline-flex; align-items: center; gap: 1px; flex: none; position: relative; }
+.dsh-zt-trigger-wrap .dsh-zt-trigger { margin-right: 0; }
+.dsh-zt-trigger__toggle {
+  appearance: none; display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 22px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: transparent;
+  color: var(--dsw-alias-label-secondary, #6b7280); cursor: pointer; opacity: .55;
+  transition: opacity .12s ease, background .12s ease, color .12s ease;
+}
+.dsh-zt-trigger__toggle:hover { opacity: 1; color: var(--dsw-alias-label-primary, #1d2129); background: var(--dsw-alias-bg-layer-2, #eef0f4); }
+.dsh-zt-trigger__toggle:focus-visible { opacity: 1; outline: 2px solid var(--dsw-alias-brand-primary, #4d6bfe); outline-offset: 1px; }
+.dsh-zt-trigger__toggle.is-restore { opacity: .6; }
+.dsh-zt-trigger__toggle.is-restore:hover { opacity: 1; }
 .dsh-zt-trigger__badge {
   font-size: 10px; line-height: 1; padding: 3px 5px; border-radius: 5px; font-weight: 600;
   color: var(--dsw-alias-state-error-primary, #e5484d);

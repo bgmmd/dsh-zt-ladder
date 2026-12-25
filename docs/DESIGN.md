@@ -201,6 +201,7 @@ for (const tab of LADDER) {                 // b2..b7
 - 置顶状态存在 localStorage（`dsh-zt-ladder:pinned`，存 secid；旧版本的 6 位代码在读取时升级为
   secid），刷新页面后仍然生效；标的被移出或存储里的 secid 已不在自选中时自动取消置顶；任一时刻
   只有一只置顶标的（指数也可以）。
+- 隐藏/显示：`HeaderTrigger` 根节点是 `.dsh-zt-trigger-wrap`（inline-flex），内含主按钮 `.dsh-zt-trigger` 与紧邻的 20×22 小眼睛切换按钮 `.dsh-zt-trigger__toggle`（可见时显示斜线闭眼图标、`data-state="shown"`、`title/aria-label` = `trigger.hide`；隐藏时主按钮不渲染，只保留睁眼图标 `.is-restore`、`data-state="hidden"`、标签 = `trigger.show`）。模块级 `triggerHidden`（默认 `false`，`readTriggerHidden()` 只把 localStorage `dsh-zt-ladder:trigger-hidden === '1'` 视为隐藏）通过 `useSyncExternalStore(subscribeTriggerHidden, snapshotTriggerHidden)` 广播给所有会话的 `HeaderTrigger`，因此是全局统一偏好、跨刷新保留。`setTriggerHidden(true/false)` 写/删该键并通知；隐藏时顺手 `closePanel()`。隐藏期间 `HeaderTrigger` 跳过初始 `loadLadder` 且不调用 `startPinPolling()`（effect 依赖 `hidden`，切到隐藏时 ref-count 清理定时器，置顶轮询停止；重新显示时立即恢复并刷新置顶报价）。未隐藏时按钮行为、aria 与布局保持不变；harness 通过 `texts(trigger)` 与按钮 aria-label 验证。
 
 ### 7.2 面板
 - 定位：`position: fixed`，右对齐按钮下方（`top = header.bottom + 8`），宽度
